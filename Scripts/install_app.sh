@@ -150,6 +150,10 @@ swift "$BUILD_DIR/GenerateIcon.swift" "$ICONSET_DIR"
 
 iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 
+echo "Signing $APP_NAME.app..."
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
 echo "Installing $APP_NAME.app to $INSTALL_DIR..."
 rm -rf "$INSTALL_DIR/$APP_NAME.app"
 cp -R "$APP_DIR" "$INSTALL_DIR/$APP_NAME.app"
