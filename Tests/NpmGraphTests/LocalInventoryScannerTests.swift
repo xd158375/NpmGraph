@@ -64,6 +64,27 @@ import Testing
     })
 }
 
+@Test func homeScanOnlyEntersDeveloperDirectories() async throws {
+    let home = try makeTemporaryDirectory()
+    let codeProject = home.appendingPathComponent("Code/demo")
+    let documentsProject = home.appendingPathComponent("Documents/private-demo")
+    let picturesProject = home.appendingPathComponent("Pictures/photo-demo")
+    let miscellaneousProject = home.appendingPathComponent("RandomFolder/missed-demo")
+
+    for project in [codeProject, documentsProject, picturesProject, miscellaneousProject] {
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try writePackageJSON(#"{"name": "\#(project.lastPathComponent)", "dependencies": {}}"#, in: project)
+    }
+
+    let projects = LocalNpmInventoryScanner.findProjectDirectories(under: home, homeURL: home)
+        .map(\.path)
+
+    #expect(projects.contains(codeProject.path))
+    #expect(!projects.contains(documentsProject.path))
+    #expect(!projects.contains(picturesProject.path))
+    #expect(!projects.contains(miscellaneousProject.path))
+}
+
 private func writeInstalledPackage(name: String, version: String, resolvedURL: String?, in directory: URL) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let resolvedLine = resolvedURL.map { #","_resolved": "\#($0)""# } ?? ""

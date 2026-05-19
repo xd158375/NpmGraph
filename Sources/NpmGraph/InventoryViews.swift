@@ -12,32 +12,17 @@ struct InventoryWorkspace: View {
             VStack(spacing: 0) {
                 InventorySummary(snapshot: snapshot, sourceCounts: viewModel.inventorySourceCounts)
                 Divider()
-                InventoryFilterBar(
-                    searchText: $viewModel.inventorySearchText,
-                    selectedSource: $viewModel.selectedInventorySource,
-                    totalCount: snapshot.records.count,
-                    sourceCounts: viewModel.inventorySourceCounts,
-                    onClear: viewModel.clearInventoryFilters
+                InventoryListWorkspace(
+                    viewModel: viewModel,
+                    snapshot: snapshot
                 )
-                Divider()
-                HStack(spacing: 0) {
-                    InventoryRecordList(
-                        records: viewModel.filteredInventoryRecords,
-                        selectedID: $viewModel.selectedInventoryRecordID
-                    )
-
-                    Divider()
-
-                    InventoryInspector(record: viewModel.selectedInventoryRecord, warnings: snapshot.warnings)
-                        .frame(width: 360)
-                }
             }
         } else {
             EmptySurfaceView(
                 systemImage: "shippingbox",
                 title: "扫描本机 NPM 包",
                 message: "读取本机项目和全局 npm 安装目录，生成包名称、ID、版本、来源和使用位置清单。",
-                primaryTitle: "扫描个人目录",
+                primaryTitle: "扫描代码目录",
                 primaryIcon: "house",
                 primaryAction: {
                     Task {
@@ -52,7 +37,146 @@ struct InventoryWorkspace: View {
     }
 }
 
-private struct InventoryLoadingView: View {
+private struct InventoryListWorkspace: View {
+    @ObservedObject var viewModel: AppViewModel
+    let snapshot: LocalInventorySnapshot
+    @State private var sheetMode: PackageManagementSheetMode?
+    @State private var packageToDelete: LocalPackageRecord?
+    @State private var packageToUninstall: LocalPackageRecord?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            InventoryFilterBar(
+                searchText: $viewModel.inventorySearchText,
+                selectedSource: $viewModel.selectedInventorySource,
+                totalCount: snapshot.records.count,
+                sourceCounts: viewModel.inventorySourceCounts,
+                canInstall: !viewModel.managementTargets.isEmpty,
+                isBusy: viewModel.isManagingInventory,
+                onInstall: {
+                    sheetMode = .install
+                },
+                onCheckUpdates: {
+                    Task {
+                        await viewModel.checkInventoryUpdates(records: viewModel.filteredInventoryRecords)
+                    }
+                },
+                onClear: viewModel.clearInventoryFilters
+            )
+            Divider()
+            HStack(spacing: 0) {
+                InventoryRecordList(
+                    records: viewModel.filteredInventoryRecords,
+                    checks: viewModel.inventoryUpdateChecks,
+                    selectedID: $viewModel.selectedInventoryRecordID,
+                    isBusy: viewModel.isManagingInventory,
+                    onUpdate: update,
+                    onEdit: { sheetMode = .metadata($0) },
+                    onUninstall: { packageToUninstall = $0 },
+                    onDelete: { packageToDelete = $0 }
+                )
+
+                Divider()
+
+                InventoryInspector(record: viewModel.selectedInventoryRecord, warnings: snapshot.warnings)
+                    .frame(width: 360)
+            }
+        }
+        .sheet(item: $sheetMode) { mode in
+            switch mode {
+            case .install:
+                PackageInstallSheet(targets: viewModel.managementTargets) { specifier, dependencyType, target in
+                    Task {
+                        if await viewModel.installInventoryPackage(
+                            specifier: specifier,
+                            dependencyType: dependencyType,
+                            target: target
+                        ) {
+                            await viewModel.rescanCurrentInventory()
+                            sheetMode = nil
+                        }
+                    }
+                }
+            case .metadata(let record):
+                PackageMetadataSheet(record: record) { name, version, resolvedURL in
+                    if viewModel.updateInventoryPackageMetadata(
+                        record: record,
+                        name: name,
+                        version: version,
+                        resolvedURL: resolvedURL
+                    ) {
+                        Task {
+                            await viewModel.rescanCurrentInventory()
+                            sheetMode = nil
+                        }
+                    }
+                }
+            }
+        }
+        .alert("卸载包", isPresented: isPresentingUninstallAlert, presenting: packageToUninstall) { record in
+            Button("卸载", role: .destructive) {
+                Task {
+                    if await viewModel.uninstallInventoryPackage(record) {
+                        await viewModel.rescanCurrentInventory()
+                    }
+                    packageToUninstall = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                packageToUninstall = nil
+            }
+        } message: { record in
+            Text("将通过包管理器卸载 \(record.name)，可能会同步修改项目 package.json 或全局 npm 安装。")
+        }
+        .alert("直接删除本地包", isPresented: isPresentingDeleteAlert, presenting: packageToDelete) { record in
+            Button("直接删除", role: .destructive) {
+                if viewModel.deleteInventoryPackageDirectly(record) {
+                    Task {
+                        await viewModel.rescanCurrentInventory()
+                    }
+                }
+                packageToDelete = nil
+            }
+            Button("取消", role: .cancel) {
+                packageToDelete = nil
+            }
+        } message: { record in
+            Text("将直接删除 \(record.name) 的本地安装目录。此操作不会经过 npm，也可能让依赖它的项目暂时不可运行。")
+        }
+    }
+
+    private func update(_ record: LocalPackageRecord) {
+        Task {
+            if await viewModel.updateInventoryPackageToLatest(record) {
+                await viewModel.rescanCurrentInventory()
+            }
+        }
+    }
+
+    private var isPresentingDeleteAlert: Binding<Bool> {
+        Binding(
+            get: { packageToDelete != nil },
+            set: { isPresented in
+                if !isPresented {
+                    packageToDelete = nil
+                }
+            }
+        )
+    }
+
+    private var isPresentingUninstallAlert: Binding<Bool> {
+        Binding(
+            get: { packageToUninstall != nil },
+            set: { isPresented in
+                if !isPresented {
+                    packageToUninstall = nil
+                }
+            }
+        )
+    }
+}
+
+struct InventoryLoadingView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 26) {
@@ -78,7 +202,7 @@ private struct InventorySummary: View {
     let sourceCounts: [LocalPackageSource: Int]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .center, spacing: 24) {
             VStack(alignment: .leading, spacing: 7) {
                 Text("资产概览")
                     .font(.headline)
@@ -94,19 +218,8 @@ private struct InventorySummary: View {
             MetricBlock(title: "包记录", value: "\(snapshot.records.count)")
             MetricBlock(title: "已安装", value: "\(snapshot.installedPackageCount)")
 
-            VStack(alignment: .leading, spacing: 7) {
-                Text("来源分布")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(LocalPackageSource.allCases, id: \.self) { source in
-                            SourceToken(source: source, count: sourceCounts[source, default: 0])
-                        }
-                    }
-                }
-            }
-            .frame(width: 310, alignment: .leading)
+            SourceCompositionView(totalCount: snapshot.records.count, sourceCounts: sourceCounts)
+                .frame(width: 360, alignment: .leading)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
@@ -114,24 +227,91 @@ private struct InventorySummary: View {
     }
 }
 
-private struct SourceToken: View {
-    let source: LocalPackageSource
-    let count: Int
+private struct SourceCompositionView: View {
+    let totalCount: Int
+    let sourceCounts: [LocalPackageSource: Int]
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(source.displayColor)
-                .frame(width: 7, height: 7)
-            Text(source.displayName)
-            Text("\(count)")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("来源构成")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(totalCount) 条")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            GeometryReader { proxy in
+                HStack(spacing: 3) {
+                    ForEach(LocalPackageSource.allCases, id: \.self) { source in
+                        let count = sourceCounts[source, default: 0]
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(source.displayColor)
+                            .frame(width: segmentWidth(for: count, total: totalCount, available: proxy.size.width))
+                            .opacity(count == 0 ? 0.18 : 0.92)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 8)
+            .background(AppTheme.line.opacity(0.5), in: Capsule())
+
+            HStack(spacing: 14) {
+                ForEach(LocalPackageSource.allCases, id: \.self) { source in
+                    SourceLegendItem(
+                        source: source,
+                        count: sourceCounts[source, default: 0],
+                        total: totalCount
+                    )
+                }
+            }
         }
-        .font(.caption.weight(.medium))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(source.displayColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func segmentWidth(for count: Int, total: Int, available: CGFloat) -> CGFloat {
+        guard total > 0, count > 0 else { return 0 }
+        let spacing = CGFloat(max(LocalPackageSource.allCases.count - 1, 0)) * 3
+        return max(4, (available - spacing) * CGFloat(count) / CGFloat(total))
+    }
+}
+
+private struct SourceLegendItem: View {
+    let source: LocalPackageSource
+    let count: Int
+    let total: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(source.displayColor)
+                    .frame(width: 6, height: 6)
+                Text(source.displayName)
+                    .lineLimit(1)
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(count)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                Text(percentageText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var percentageText: String {
+        guard total > 0 else { return "0%" }
+        let percentage = Double(count) / Double(total) * 100
+        return "\(Int(percentage.rounded()))%"
     }
 }
 
@@ -140,81 +320,108 @@ private struct InventoryFilterBar: View {
     @Binding var selectedSource: LocalPackageSource?
     let totalCount: Int
     let sourceCounts: [LocalPackageSource: Int]
+    let canInstall: Bool
+    let isBusy: Bool
+    let onInstall: () -> Void
+    let onCheckUpdates: () -> Void
     let onClear: () -> Void
 
     var body: some View {
         let hasActiveFilter = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedSource != nil
 
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("搜索")
-                    .font(.caption.weight(.semibold))
+        HStack(spacing: 14) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("包名、ID、版本、来源或使用位置", text: $searchText)
-                        .textFieldStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(AppTheme.line, lineWidth: 1)
-                }
+                TextField("包名、ID、版本、来源或使用位置", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(minWidth: 280, maxWidth: .infinity)
+            .background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.line, lineWidth: 1)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("来源")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        SourceFilterChip(
-                            title: "全部",
-                            count: totalCount,
-                            isSelected: selectedSource == nil,
-                            color: AppTheme.accent
-                        ) {
-                            selectedSource = nil
-                        }
+            HStack(spacing: 4) {
+                SourceFilterChip(
+                    title: "全部",
+                    count: totalCount,
+                    isSelected: selectedSource == nil,
+                    color: AppTheme.accent,
+                    showsCount: false
+                ) {
+                    selectedSource = nil
+                }
 
-                        ForEach(LocalPackageSource.allCases, id: \.self) { source in
-                            SourceFilterChip(
-                                title: source.displayName,
-                                count: sourceCounts[source, default: 0],
-                                isSelected: selectedSource == source,
-                                color: source.displayColor
-                            ) {
-                                selectedSource = source
-                            }
-                        }
+                ForEach(LocalPackageSource.allCases, id: \.self) { source in
+                    SourceFilterChip(
+                        title: source.displayName,
+                        count: sourceCounts[source, default: 0],
+                        isSelected: selectedSource == source,
+                        color: source.displayColor,
+                        showsCount: false
+                    ) {
+                        selectedSource = source
                     }
                 }
             }
-            .frame(width: 430)
+            .padding(4)
+            .background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(AppTheme.line, lineWidth: 1)
+            }
 
             Button(action: onClear) {
-                Image(systemName: "xmark.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 32, height: 32)
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("重置")
+                        .font(.caption.weight(.semibold))
+                }
+                .frame(width: 62, height: 34)
+                .foregroundStyle(hasActiveFilter ? .primary : .secondary)
+                .background {
+                    if hasActiveFilter {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(AppTheme.panel)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(AppTheme.line, lineWidth: 1)
+                            }
+                    }
+                }
             }
             .buttonStyle(PressableButtonStyle())
             .disabled(!hasActiveFilter)
-            .opacity(hasActiveFilter ? 1 : 0.38)
             .help("清除筛选")
-            .padding(.top, 19)
+
+            SecondaryActionButton(title: "检测更新", systemImage: "arrow.triangle.2.circlepath", action: onCheckUpdates)
+                .disabled(isBusy || totalCount == 0)
+
+            PrimaryActionButton(title: "安装", systemImage: "plus", action: onInstall)
+                .disabled(!canInstall || isBusy)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
         .background(AppTheme.canvas)
     }
 }
 
 private struct InventoryRecordList: View {
     let records: [LocalPackageRecord]
+    let checks: [LocalPackageRecord.ID: InventoryUpdateCheck]
     @Binding var selectedID: LocalPackageRecord.ID?
+    let isBusy: Bool
+    let onUpdate: (LocalPackageRecord) -> Void
+    let onEdit: (LocalPackageRecord) -> Void
+    let onUninstall: (LocalPackageRecord) -> Void
+    let onDelete: (LocalPackageRecord) -> Void
     @State private var expandedGroupIDs: Set<String> = []
 
     var body: some View {
@@ -241,7 +448,9 @@ private struct InventoryRecordList: View {
                         ForEach(groups) { group in
                             InventoryGroupSection(
                                 group: group,
+                                checks: checks,
                                 selectedID: $selectedID,
+                                isBusy: isBusy,
                                 isExpanded: expandedGroupIDs.contains(group.id),
                                 onToggle: {
                                     if expandedGroupIDs.contains(group.id) {
@@ -249,13 +458,26 @@ private struct InventoryRecordList: View {
                                     } else {
                                         expandedGroupIDs.insert(group.id)
                                     }
+                                },
+                                onSelect: {
+                                    selectedID = $0.id
+                                },
+                                onUpdate: {
+                                    onUpdate($0)
+                                },
+                                onEdit: {
+                                    onEdit($0)
+                                },
+                                onUninstall: {
+                                    onUninstall($0)
+                                },
+                                onDelete: {
+                                    onDelete($0)
                                 }
-                            ) {
-                                selectedID = $0.id
-                            }
+                            )
                             Divider()
-                        }
                     }
+                }
                 }
                 .background(AppTheme.panel)
             }
@@ -348,10 +570,16 @@ private struct InventoryDirectoryHeader: View {
 
 private struct InventoryGroupSection: View {
     let group: InventoryGroup
+    let checks: [LocalPackageRecord.ID: InventoryUpdateCheck]
     @Binding var selectedID: LocalPackageRecord.ID?
+    let isBusy: Bool
     let isExpanded: Bool
     let onToggle: () -> Void
     let onSelect: (LocalPackageRecord) -> Void
+    let onUpdate: (LocalPackageRecord) -> Void
+    let onEdit: (LocalPackageRecord) -> Void
+    let onUninstall: (LocalPackageRecord) -> Void
+    let onDelete: (LocalPackageRecord) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -401,10 +629,25 @@ private struct InventoryGroupSection: View {
                     ForEach(group.records) { record in
                         InventoryRecordRow(
                             record: record,
-                            isSelected: selectedID == record.id
-                        ) {
-                            onSelect(record)
-                        }
+                            check: checks[record.id],
+                            isSelected: selectedID == record.id,
+                            isBusy: isBusy,
+                            onSelect: {
+                                onSelect(record)
+                            },
+                            onUpdate: {
+                                onUpdate(record)
+                            },
+                            onEdit: {
+                                onEdit(record)
+                            },
+                            onUninstall: {
+                                onUninstall(record)
+                            },
+                            onDelete: {
+                                onDelete(record)
+                            }
+                        )
                         Divider()
                     }
                 }
@@ -420,12 +663,12 @@ private struct InventoryPackageHeaderRow: View {
         HStack(spacing: 12) {
             Text("软件包")
                 .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
-            Text("ID / 版本")
-                .frame(width: 210, alignment: .leading)
-            Text("来源")
-                .frame(width: 108, alignment: .leading)
+            Text("版本")
+                .frame(width: 175, alignment: .leading)
             Text("使用位置")
                 .frame(width: 180, alignment: .leading)
+            Text("管理")
+                .frame(width: 150, alignment: .trailing)
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
@@ -437,12 +680,18 @@ private struct InventoryPackageHeaderRow: View {
 
 private struct InventoryRecordRow: View {
     let record: LocalPackageRecord
+    let check: InventoryUpdateCheck?
     let isSelected: Bool
+    let isBusy: Bool
     let onSelect: () -> Void
+    let onUpdate: () -> Void
+    let onEdit: () -> Void
+    let onUninstall: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(record.name)
                         .font(.system(.body, design: .monospaced).weight(.semibold))
@@ -456,23 +705,21 @@ private struct InventoryRecordRow: View {
                 }
                 .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(record.packageID)
-                        .font(.system(.caption, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(record.version)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(width: 210, alignment: .leading)
-
-                SourceBadge(source: record.source)
-                    .frame(width: 108, alignment: .leading)
+                InventoryVersionStatus(record: record, check: check)
+                    .frame(width: 175, alignment: .leading)
 
                 UsagePreview(record: record)
                     .frame(width: 180, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    IconManagementButton(systemImage: "arrow.up.circle", title: "更新", action: onUpdate)
+                        .disabled(!isUpdateAvailable || isBusy)
+                    IconManagementButton(systemImage: "pencil", title: "修改信息", action: onEdit)
+                    IconManagementButton(systemImage: "minus.circle", title: "卸载", role: .destructive, action: onUninstall)
+                        .disabled(isBusy)
+                    IconManagementButton(systemImage: "trash", title: "直接删除", role: .destructive, action: onDelete)
+                }
+                .frame(width: 150, alignment: .trailing)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
@@ -480,6 +727,64 @@ private struct InventoryRecordRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var isUpdateAvailable: Bool {
+        check?.isUpdateAvailable(currentVersion: record.version) ?? false
+    }
+}
+
+private struct InventoryVersionStatus: View {
+    let record: LocalPackageRecord
+    let check: InventoryUpdateCheck?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 9, height: 9)
+                .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.version)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(statusText)
+                    .font(.caption2)
+                    .foregroundStyle(statusColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
+    private var statusColor: Color {
+        if record.source == .manifestDeclaration {
+            return AppTheme.danger
+        }
+
+        guard let check else {
+            return .secondary
+        }
+
+        return check.isUpdateAvailable(currentVersion: record.version) ? AppTheme.warning : AppTheme.accent
+    }
+
+    private var statusText: String {
+        if record.source == .manifestDeclaration {
+            return "不可用"
+        }
+
+        guard let check else {
+            return "未检测"
+        }
+
+        if check.isUpdateAvailable(currentVersion: record.version) {
+            return "可更新 \(check.latestVersion)"
+        }
+
+        return "最新版"
     }
 }
 

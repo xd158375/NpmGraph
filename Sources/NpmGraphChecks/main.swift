@@ -184,6 +184,72 @@ struct NpmGraphChecks {
             try expect(updated[1].status == .outdated(current: "5.0.0", wanted: "5.4.0", latest: "6.0.0"))
         }
 
+        suite.run("新增 package.json 依赖声明") {
+            let directory = try makeTemporaryDirectory()
+            try writePackageJSON("""
+            {
+              "name": "demo",
+              "dependencies": {
+                "react": "^18.2.0"
+              }
+            }
+            """, in: directory)
+
+            try PackageManifestEditor().addDependency(
+                PackageDependency(name: "lodash", declaredVersion: "^4.17.21", type: .production),
+                to: directory
+            )
+
+            let package = try readPackageObject(in: directory)
+            let dependencies = try require(package["dependencies"] as? [String: String])
+            try expect(dependencies["react"] == "^18.2.0")
+            try expect(dependencies["lodash"] == "^4.17.21")
+        }
+
+        suite.run("编辑 package.json 依赖声明") {
+            let directory = try makeTemporaryDirectory()
+            try writePackageJSON("""
+            {
+              "name": "demo",
+              "dependencies": {
+                "vite": "^4.0.0"
+              }
+            }
+            """, in: directory)
+
+            try PackageManifestEditor().updateDependency(
+                originalName: "vite",
+                originalType: .production,
+                with: PackageDependency(name: "vite", declaredVersion: "^5.0.0", type: .development),
+                in: directory
+            )
+
+            let package = try readPackageObject(in: directory)
+            try expect(package["dependencies"] == nil)
+            let devDependencies = try require(package["devDependencies"] as? [String: String])
+            try expect(devDependencies["vite"] == "^5.0.0")
+        }
+
+        suite.run("删除 package.json 依赖声明") {
+            let directory = try makeTemporaryDirectory()
+            try writePackageJSON("""
+            {
+              "name": "demo",
+              "dependencies": {
+                "react": "^18.2.0",
+                "lodash": "^4.17.21"
+              }
+            }
+            """, in: directory)
+
+            try PackageManifestEditor().removeDependency(name: "lodash", type: .production, from: directory)
+
+            let package = try readPackageObject(in: directory)
+            let dependencies = try require(package["dependencies"] as? [String: String])
+            try expect(dependencies["react"] == "^18.2.0")
+            try expect(dependencies["lodash"] == nil)
+        }
+
         await suite.runAsync("未安装包管理器时返回可恢复错误") {
             let service = OutdatedService(runner: MockCommandRunner(error: CommandError.executableNotFound("npm")))
 
@@ -309,6 +375,13 @@ private func expect(_ condition: @autoclosure () -> Bool) throws {
     }
 }
 
+private func require<T>(_ value: T?) throws -> T {
+    guard let value else {
+        throw CheckFailure("Required value was nil")
+    }
+    return value
+}
+
 private func makeTemporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("NpmGraphChecks")
@@ -323,6 +396,12 @@ private func writePackageJSON(_ contents: String, in directory: URL) throws {
         atomically: true,
         encoding: .utf8
     )
+}
+
+private func readPackageObject(in directory: URL) throws -> [String: Any] {
+    let data = try Data(contentsOf: directory.appendingPathComponent("package.json"))
+    let rawObject = try JSONSerialization.jsonObject(with: data)
+    return try require(rawObject as? [String: Any])
 }
 
 private func writeInstalledPackage(name: String, version: String, resolvedURL: String?, in directory: URL) throws {

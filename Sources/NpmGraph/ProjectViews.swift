@@ -4,42 +4,150 @@ import NpmGraphCore
 struct ProjectWorkspace: View {
     @ObservedObject var viewModel: AppViewModel
     let onOpenProject: () -> Void
+    @State private var dependencyEditorMode: DependencyEditorMode?
+    @State private var dependencyToDelete: PackageDependency?
 
     var body: some View {
-        if let project = viewModel.project {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    ProjectSummary(project: project, dependencyCounts: viewModel.dependencyCounts)
-                    Divider()
-                    DependencyGraphPanel(project: project, dependencies: viewModel.filteredDependencies)
-                }
-                .frame(minWidth: 520)
+        Group {
+            if let project = viewModel.project {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        ProjectSummary(project: project, dependencyCounts: viewModel.dependencyCounts)
+                        Divider()
+                        DependencyGraphPanel(project: project, dependencies: viewModel.filteredDependencies)
+                    }
+                    .frame(minWidth: 520)
 
-                Divider()
-
-                VStack(spacing: 0) {
-                    DependencyFilterPanel(
-                        selectedType: $viewModel.selectedType,
-                        dependencyCounts: viewModel.dependencyCounts,
-                        totalCount: project.dependencies.count
-                    )
                     Divider()
-                    DependencyListPanel(dependencies: viewModel.filteredDependencies)
+
+                    VStack(spacing: 0) {
+                        DependencyFilterPanel(
+                            selectedType: $viewModel.selectedType,
+                            searchText: $viewModel.dependencySearchText,
+                            selectedDependency: viewModel.selectedDependency,
+                            dependencyCounts: viewModel.dependencyCounts,
+                            totalCount: project.dependencies.count,
+                            onAdd: {
+                                dependencyEditorMode = .create(defaultType: viewModel.selectedType ?? .production)
+                            },
+                            onEdit: {
+                                if let dependency = viewModel.selectedDependency {
+                                    dependencyEditorMode = .edit(dependency)
+                                }
+                            },
+                            onDelete: {
+                                dependencyToDelete = viewModel.selectedDependency
+                            }
+                        )
+                        Divider()
+                        DependencyListPanel(
+                            dependencies: viewModel.filteredDependencies,
+                            selectedID: $viewModel.selectedDependencyID
+                        )
+                    }
+                    .frame(width: 430)
                 }
-                .frame(width: 400)
+            } else {
+                EmptySurfaceView(
+                    systemImage: "point.3.connected.trianglepath.dotted",
+                    title: "打开一个 NPM 项目",
+                    message: "选择含 package.json 的目录后，可以查看项目一层依赖图和版本检查结果。",
+                    primaryTitle: "选择项目目录",
+                    primaryIcon: "folder.badge.plus",
+                    primaryAction: onOpenProject,
+                    secondaryTitle: nil,
+                    secondaryIcon: nil,
+                    secondaryAction: nil
+                )
             }
-        } else {
-            EmptySurfaceView(
-                systemImage: "point.3.connected.trianglepath.dotted",
-                title: "打开一个 NPM 项目",
-                message: "选择含 package.json 的目录后，可以查看项目一层依赖图和版本检查结果。",
-                primaryTitle: "选择项目目录",
-                primaryIcon: "folder.badge.plus",
-                primaryAction: onOpenProject,
-                secondaryTitle: nil,
-                secondaryIcon: nil,
-                secondaryAction: nil
-            )
+        }
+        .sheet(item: $dependencyEditorMode) { mode in
+            DependencyEditorSheet(
+                title: mode.title,
+                saveTitle: mode.saveTitle,
+                initialName: mode.initialDependency?.name ?? "",
+                initialVersion: mode.initialDependency?.declaredVersion ?? "",
+                initialType: mode.initialDependency?.type ?? mode.defaultType
+            ) { name, version, type in
+                switch mode {
+                case .create:
+                    viewModel.addDependency(name: name, version: version, type: type)
+                case .edit(let dependency):
+                    viewModel.updateDependency(dependency, name: name, version: version, type: type)
+                }
+            }
+        }
+        .alert("删除依赖", isPresented: isPresentingDeleteAlert, presenting: dependencyToDelete) { dependency in
+            Button("删除", role: .destructive) {
+                viewModel.removeDependency(dependency)
+                dependencyToDelete = nil
+            }
+            Button("取消", role: .cancel) {
+                dependencyToDelete = nil
+            }
+        } message: { dependency in
+            Text("将从 \(dependency.type.displayName) 中移除 \(dependency.name)。")
+        }
+    }
+
+    private var isPresentingDeleteAlert: Binding<Bool> {
+        Binding(
+            get: { dependencyToDelete != nil },
+            set: { isPresented in
+                if !isPresented {
+                    dependencyToDelete = nil
+                }
+            }
+        )
+    }
+}
+
+private enum DependencyEditorMode: Identifiable {
+    case create(defaultType: DependencyType)
+    case edit(PackageDependency)
+
+    var id: String {
+        switch self {
+        case .create(let defaultType):
+            "create-\(defaultType.rawValue)"
+        case .edit(let dependency):
+            "edit-\(dependency.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .create:
+            "新增依赖"
+        case .edit:
+            "编辑依赖"
+        }
+    }
+
+    var saveTitle: String {
+        switch self {
+        case .create:
+            "新增"
+        case .edit:
+            "保存"
+        }
+    }
+
+    var initialDependency: PackageDependency? {
+        switch self {
+        case .create:
+            nil
+        case .edit(let dependency):
+            dependency
+        }
+    }
+
+    var defaultType: DependencyType {
+        switch self {
+        case .create(let defaultType):
+            defaultType
+        case .edit(let dependency):
+            dependency.type
         }
     }
 }
@@ -113,13 +221,44 @@ private struct DependencyToken: View {
 
 private struct DependencyFilterPanel: View {
     @Binding var selectedType: DependencyType?
+    @Binding var searchText: String
+    let selectedDependency: PackageDependency?
     let dependencyCounts: [DependencyType: Int]
     let totalCount: Int
+    let onAdd: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("依赖列表")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("依赖管理")
+                    .font(.headline)
+
+                Spacer()
+
+                SecondaryActionButton(title: "编辑", systemImage: "pencil", action: onEdit)
+                    .disabled(selectedDependency == nil)
+                SecondaryActionButton(title: "删除", systemImage: "trash", action: onDelete)
+                    .disabled(selectedDependency == nil)
+                PrimaryActionButton(title: "新增", systemImage: "plus", action: onAdd)
+            }
+
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                TextField("依赖名、版本或状态", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(AppTheme.line, lineWidth: 1)
+            }
 
             Picker("依赖类型", selection: Binding(
                 get: { selectedType?.rawValue ?? "all" },
@@ -134,13 +273,14 @@ private struct DependencyFilterPanel: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding(16)
+        .padding(14)
         .background(AppTheme.canvas)
     }
 }
 
 private struct DependencyListPanel: View {
     let dependencies: [PackageDependency]
+    @Binding var selectedID: PackageDependency.ID?
 
     var body: some View {
         if dependencies.isEmpty {
@@ -158,7 +298,12 @@ private struct DependencyListPanel: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(dependencies) { dependency in
-                        DependencyRow(dependency: dependency)
+                        DependencyRow(
+                            dependency: dependency,
+                            isSelected: selectedID == dependency.id
+                        ) {
+                            selectedID = dependency.id
+                        }
                         Divider()
                     }
                 }
@@ -170,33 +315,40 @@ private struct DependencyListPanel: View {
 
 private struct DependencyRow: View {
     let dependency: PackageDependency
+    let isSelected: Bool
+    let onSelect: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Circle()
-                .fill(dependency.type.displayColor)
-                .frame(width: 9, height: 9)
+        Button(action: onSelect) {
+            HStack(alignment: .center, spacing: 12) {
+                Circle()
+                    .fill(dependency.type.displayColor)
+                    .frame(width: 9, height: 9)
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text(dependency.name)
-                    .font(.system(.body, design: .monospaced).weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(dependency.name)
+                        .font(.system(.body, design: .monospaced).weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
-                HStack(spacing: 8) {
-                    Text(dependency.declaredVersion)
-                    Text(dependency.type.shortName)
+                    HStack(spacing: 8) {
+                        Text(dependency.declaredVersion)
+                        Text(dependency.type.shortName)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                StatusBadge(status: dependency.status)
             }
-
-            Spacer(minLength: 8)
-
-            StatusBadge(status: dependency.status)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(isSelected ? AppTheme.accentSoft : Color.clear)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .buttonStyle(.plain)
     }
 }
 
