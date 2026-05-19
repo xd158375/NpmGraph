@@ -49,6 +49,7 @@ public struct ProcessCommandRunner: CommandRunning {
             process.executableURL = executableURL
             process.arguments = arguments
             process.currentDirectoryURL = workingDirectory
+            process.environment = Self.launchEnvironment()
             process.standardOutput = outputPipe
             process.standardError = errorPipe
 
@@ -72,17 +73,62 @@ public struct ProcessCommandRunner: CommandRunning {
         }
     }
 
-    private static func findExecutable(named command: String) -> URL? {
-        let searchPaths = [
+    static func executableSearchPaths(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String] {
+        var paths: [String] = []
+        var seen = Set<String>()
+
+        func appendPath(_ path: String) {
+            let normalizedPath: String
+            if path == "~" {
+                normalizedPath = homeDirectory.path
+            } else if path.hasPrefix("~/") {
+                normalizedPath = homeDirectory.appendingPathComponent(String(path.dropFirst(2))).path
+            } else {
+                normalizedPath = path
+            }
+
+            guard !normalizedPath.isEmpty, !seen.contains(normalizedPath) else {
+                return
+            }
+            seen.insert(normalizedPath)
+            paths.append(normalizedPath)
+        }
+
+        environment["PATH"]?
+            .split(separator: ":", omittingEmptySubsequences: true)
+            .forEach { appendPath(String($0)) }
+
+        [
+            homeDirectory.appendingPathComponent(".npm-global/bin").path,
+            homeDirectory.appendingPathComponent(".local/bin").path,
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
             "/usr/sbin",
             "/sbin"
-        ]
+        ].forEach(appendPath)
 
-        for path in searchPaths {
+        return paths
+    }
+
+    static func launchEnvironment(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String: String] {
+        var launchEnvironment = environment
+        launchEnvironment["PATH"] = executableSearchPaths(
+            environment: environment,
+            homeDirectory: homeDirectory
+        ).joined(separator: ":")
+        return launchEnvironment
+    }
+
+    private static func findExecutable(named command: String) -> URL? {
+        for path in executableSearchPaths() {
             let url = URL(fileURLWithPath: path).appendingPathComponent(command)
             if FileManager.default.isExecutableFile(atPath: url.path) {
                 return url
