@@ -18,11 +18,18 @@ public struct LocalPackageUsage: Hashable, Sendable {
     public let projectName: String
     public let projectPath: String
     public let dependencyType: DependencyType?
+    public let declaredVersion: String?
 
-    public init(projectName: String, projectPath: String, dependencyType: DependencyType?) {
+    public init(
+        projectName: String,
+        projectPath: String,
+        dependencyType: DependencyType?,
+        declaredVersion: String? = nil
+    ) {
         self.projectName = projectName
         self.projectPath = projectPath
         self.dependencyType = dependencyType
+        self.declaredVersion = declaredVersion
     }
 
     public var displayName: String {
@@ -93,6 +100,48 @@ public struct LocalInventorySnapshot: Equatable, Sendable {
 
 public struct LocalNpmInventoryScanner: Sendable {
     private let runner: CommandRunning
+    private static let alwaysSkippedDirectoryNames = Set([
+        "node_modules",
+        ".git",
+        ".build",
+        ".swiftpm",
+        ".cache",
+        "DerivedData"
+    ])
+    private static let homeProtectedDirectoryNames = Set([
+        "applications",
+        "desktop",
+        "documents",
+        "downloads",
+        "library",
+        "movies",
+        "music",
+        "pictures",
+        "public"
+    ])
+    private static let homeDeveloperDirectoryNames = Set([
+        "code",
+        "developer",
+        "develop",
+        "development",
+        "frontend",
+        "front-end",
+        "ideaprojects",
+        "node",
+        "npm",
+        "projects",
+        "repos",
+        "repositories",
+        "sites",
+        "source",
+        "sources",
+        "src",
+        "workspace",
+        "workspaces",
+        "vue",
+        "代码",
+        "项目"
+    ])
 
     public init(runner: CommandRunning = ProcessCommandRunner()) {
         self.runner = runner
@@ -118,7 +167,8 @@ public struct LocalNpmInventoryScanner: Sendable {
                         LocalPackageUsage(
                             projectName: projectInfo.name,
                             projectPath: projectURL.path,
-                            dependencyType: $0.type
+                            dependencyType: $0.type,
+                            declaredVersion: $0.declaredVersion
                         )
                     } ?? [
                         LocalPackageUsage(projectName: projectInfo.name, projectPath: projectURL.path, dependencyType: nil)
@@ -146,7 +196,8 @@ public struct LocalNpmInventoryScanner: Sendable {
                             LocalPackageUsage(
                                 projectName: projectInfo.name,
                                 projectPath: projectURL.path,
-                                dependencyType: dependency.type
+                                dependencyType: dependency.type,
+                                declaredVersion: dependency.declaredVersion
                             )
                         ]
                     ))
@@ -248,7 +299,10 @@ public struct LocalNpmInventoryScanner: Sendable {
         }
     }
 
-    private static func findProjectDirectories(under rootURL: URL) -> [URL] {
+    static func findProjectDirectories(
+        under rootURL: URL,
+        homeURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [URL] {
         let fileManager = FileManager.default
         let rootPackageURL = rootURL.appendingPathComponent("package.json")
         var projects: [URL] = fileManager.fileExists(atPath: rootPackageURL.path) ? [rootURL] : []
@@ -267,7 +321,7 @@ public struct LocalNpmInventoryScanner: Sendable {
             }
 
             if values.isDirectory == true {
-                if shouldSkipDirectory(url, rootURL: rootURL) {
+                if shouldSkipDirectory(url, rootURL: rootURL, homeURL: homeURL) {
                     enumerator.skipDescendants()
                 }
                 continue
@@ -286,28 +340,31 @@ public struct LocalNpmInventoryScanner: Sendable {
         return Array(Set(projects)).sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    private static func shouldSkipDirectory(_ url: URL, rootURL: URL) -> Bool {
-        let skippedNames = Set([
-            "node_modules",
-            ".git",
-            ".build",
-            ".swiftpm",
-            ".cache",
-            "DerivedData"
-        ])
-
-        if skippedNames.contains(url.lastPathComponent) {
+    private static func shouldSkipDirectory(_ url: URL, rootURL: URL, homeURL: URL) -> Bool {
+        if alwaysSkippedDirectoryNames.contains(url.lastPathComponent) {
             return true
         }
 
-        if rootURL == FileManager.default.homeDirectoryForCurrentUser,
-           url.deletingLastPathComponent() == rootURL,
-           url.lastPathComponent == "Library" {
-            return true
+        if isSameDirectory(rootURL, homeURL),
+           isDirectChild(url, of: rootURL) {
+            let directoryName = url.lastPathComponent.localizedLowercase
+            if homeProtectedDirectoryNames.contains(directoryName) {
+                return true
+            }
+
+            return !homeDeveloperDirectoryNames.contains(directoryName)
         }
 
         let relativeDepth = max(0, url.pathComponents.count - rootURL.pathComponents.count)
         return relativeDepth > 8
+    }
+
+    private static func isDirectChild(_ url: URL, of parentURL: URL) -> Bool {
+        isSameDirectory(url.deletingLastPathComponent(), parentURL)
+    }
+
+    private static func isSameDirectory(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.standardizedFileURL.path == rhs.standardizedFileURL.path
     }
 
     private static func readProjectInfo(at projectURL: URL) throws -> (name: String, dependencies: [PackageDependency]) {

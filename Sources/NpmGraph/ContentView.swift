@@ -189,7 +189,7 @@ private struct WorkspaceHeader: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(section.title)
                     .font(.system(size: 24, weight: .semibold))
-                Text(section == .inventory ? "扫描本机安装包、项目引用和全局 npm 目录。" : "查看单个项目的一层依赖关系与版本状态。")
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -199,7 +199,7 @@ private struct WorkspaceHeader: View {
             if section == .inventory {
                 SecondaryActionButton(title: "扫描目录", systemImage: "magnifyingglass", action: onScanFolder)
                     .disabled(isBusy)
-                PrimaryActionButton(title: "扫描个人目录", systemImage: "house", action: onScanHome)
+                PrimaryActionButton(title: "扫描代码目录", systemImage: "house", action: onScanHome)
                     .disabled(isBusy)
             } else {
                 SecondaryActionButton(title: "刷新状态", systemImage: "arrow.clockwise", action: onRefreshProject)
@@ -211,5 +211,14 @@ private struct WorkspaceHeader: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 14)
         .background(AppTheme.panel)
+    }
+
+    private var subtitle: String {
+        switch section {
+        case .inventory:
+            "扫描本机安装包、项目引用和全局 npm 目录。"
+        case .project:
+            "查看单个项目的一层依赖关系与版本状态。"
+        }
     }
 }

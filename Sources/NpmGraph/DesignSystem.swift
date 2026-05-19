@@ -96,7 +96,24 @@ struct SourceFilterChip: View {
     let count: Int
     let isSelected: Bool
     let color: Color
+    let showsCount: Bool
     let action: () -> Void
+
+    init(
+        title: String,
+        count: Int,
+        isSelected: Bool,
+        color: Color,
+        showsCount: Bool = true,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.count = count
+        self.isSelected = isSelected
+        self.color = color
+        self.showsCount = showsCount
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
@@ -106,9 +123,11 @@ struct SourceFilterChip: View {
                     .frame(width: 7, height: 7)
                 Text(title)
                     .lineLimit(1)
-                Text("\(count)")
-                    .monospacedDigit()
-                    .foregroundStyle(isSelected ? .white.opacity(0.78) : .secondary)
+                if showsCount {
+                    Text("\(count)")
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? .white.opacity(0.78) : .secondary)
+                }
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(isSelected ? .white : .primary)

@@ -13,48 +13,93 @@ enum AppSection: String, CaseIterable {
     }
 }
 
+struct InventoryManagementTarget: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let target: PackageInventoryTarget
+}
+
+struct InventoryUpdateCheck: Equatable {
+    let latestVersion: String
+    let checkedAt: Date
+
+    func isUpdateAvailable(currentVersion: String) -> Bool {
+        !latestVersion.isEmpty && latestVersion != currentVersion
+    }
+}
+
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var selectedSection: AppSection = .inventory
     @Published private(set) var project: NpmProject?
     @Published var selectedType: DependencyType?
+    @Published var dependencySearchText = ""
+    @Published var selectedDependencyID: PackageDependency.ID?
     @Published private(set) var inventorySnapshot: LocalInventorySnapshot?
     @Published var inventorySearchText = ""
     @Published var selectedInventorySource: LocalPackageSource?
     @Published var selectedInventoryRecordID: LocalPackageRecord.ID?
+    @Published private(set) var inventoryUpdateChecks: [LocalPackageRecord.ID: InventoryUpdateCheck] = [:]
     @Published private(set) var isChecking = false
     @Published private(set) var isScanningInventory = false
+    @Published private(set) var isManagingInventory = false
     @Published private(set) var statusMessage = "选择一个含 package.json 的项目目录。"
     @Published private(set) var errorMessage: String?
 
     private let projectLoader: ProjectLoader
+    private let manifestEditor: PackageManifestEditor
+    private let inventoryManager: PackageInventoryManager
     private let outdatedService: OutdatedService
     private let inventoryScanner: LocalNpmInventoryScanner
 
     init(
         projectLoader: ProjectLoader = ProjectLoader(),
+        manifestEditor: PackageManifestEditor = PackageManifestEditor(),
+        inventoryManager: PackageInventoryManager = PackageInventoryManager(),
         outdatedService: OutdatedService = OutdatedService(),
         inventoryScanner: LocalNpmInventoryScanner = LocalNpmInventoryScanner()
     ) {
         self.projectLoader = projectLoader
+        self.manifestEditor = manifestEditor
+        self.inventoryManager = inventoryManager
         self.outdatedService = outdatedService
         self.inventoryScanner = inventoryScanner
     }
 
     var isBusy: Bool {
-        isChecking || isScanningInventory
+        isChecking || isScanningInventory || isManagingInventory
     }
 
     var filteredDependencies: [PackageDependency] {
-        guard let selectedType else {
-            return project?.dependencies ?? []
+        let typeFiltered = if let selectedType {
+            project?.dependencies.filter { $0.type == selectedType } ?? []
+        } else {
+            project?.dependencies ?? []
         }
-        return project?.dependencies.filter { $0.type == selectedType } ?? []
+
+        let search = dependencySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else {
+            return typeFiltered
+        }
+
+        return typeFiltered.filter { dependency in
+            dependency.name.localizedCaseInsensitiveContains(search)
+                || dependency.declaredVersion.localizedCaseInsensitiveContains(search)
+                || dependency.type.displayName.localizedCaseInsensitiveContains(search)
+                || dependency.type.shortName.localizedCaseInsensitiveContains(search)
+                || dependency.status.displayName.localizedCaseInsensitiveContains(search)
+        }
     }
 
     var dependencyCounts: [DependencyType: Int] {
         Dictionary(grouping: project?.dependencies ?? [], by: \.type)
             .mapValues(\.count)
+    }
+
+    var selectedDependency: PackageDependency? {
+        guard let selectedDependencyID else { return nil }
+        return project?.dependencies.first { $0.id == selectedDependencyID }
     }
 
     var filteredInventoryRecords: [LocalPackageRecord] {
@@ -91,6 +136,60 @@ final class AppViewModel: ObservableObject {
         return filteredInventoryRecords.first { $0.id == selectedInventoryRecordID }
     }
 
+    var managementTargets: [InventoryManagementTarget] {
+        guard let snapshot = inventorySnapshot else { return [] }
+
+        var targets: [InventoryManagementTarget] = []
+        var seen = Set<String>()
+
+        func appendProject(name: String, path: String) {
+            let directoryURL = URL(fileURLWithPath: path)
+            let id = "project|\(directoryURL.standardizedFileURL.path)"
+            guard !seen.contains(id) else { return }
+            seen.insert(id)
+            targets.append(InventoryManagementTarget(
+                id: id,
+                title: name,
+                subtitle: path,
+                target: .project(
+                    directoryURL: directoryURL,
+                    packageManager: PackageManager.detect(in: directoryURL)
+                )
+            ))
+        }
+
+        for record in snapshot.records {
+            for usage in record.usedBy {
+                appendProject(name: usage.projectName, path: usage.projectPath)
+            }
+
+            if record.source == .projectInstall, record.usedBy.isEmpty {
+                appendProject(
+                    name: URL(fileURLWithPath: record.sourcePath).lastPathComponent,
+                    path: record.sourcePath
+                )
+            }
+        }
+
+        if let globalRootURL = snapshot.globalRootURL {
+            let id = "global|\(globalRootURL.standardizedFileURL.path)"
+            if !seen.contains(id) {
+                targets.append(InventoryManagementTarget(
+                    id: id,
+                    title: "全局 npm",
+                    subtitle: globalRootURL.path,
+                    target: .global(nodeModulesURL: globalRootURL)
+                ))
+            }
+        }
+
+        return targets.sorted {
+            if $0.title == "全局 npm" { return false }
+            if $1.title == "全局 npm" { return true }
+            return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+    }
+
     func loadProject(at directoryURL: URL) {
         do {
             var loadedProject = try projectLoader.loadProject(at: directoryURL)
@@ -101,12 +200,16 @@ final class AppViewModel: ObservableObject {
             }
             project = loadedProject
             selectedType = nil
+            dependencySearchText = ""
+            selectedDependencyID = nil
             selectedSection = .project
             errorMessage = nil
             statusMessage = "已打开 \(loadedProject.name)，正在检查依赖状态..."
         } catch {
             project = nil
             selectedType = nil
+            dependencySearchText = ""
+            selectedDependencyID = nil
             errorMessage = localizedMessage(for: error)
             statusMessage = "项目读取失败。"
         }
@@ -134,6 +237,166 @@ final class AppViewModel: ObservableObject {
         isChecking = false
     }
 
+    @discardableResult
+    func addDependency(name: String, version: String, type: DependencyType) -> Bool {
+        guard let project else {
+            errorMessage = "请先打开一个项目。"
+            return false
+        }
+
+        let dependency = PackageDependency(name: name, declaredVersion: version, type: type)
+        do {
+            try manifestEditor.addDependency(dependency, to: project.directoryURL)
+            reloadProjectAfterManifestEdit(selecting: dependency.id)
+            if selectedType != nil {
+                selectedType = dependency.type
+            }
+            statusMessage = "已新增 \(dependency.name)，可刷新状态重新检查版本。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "新增依赖失败。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateDependency(
+        _ originalDependency: PackageDependency,
+        name: String,
+        version: String,
+        type: DependencyType
+    ) -> Bool {
+        guard let project else {
+            errorMessage = "请先打开一个项目。"
+            return false
+        }
+
+        let updatedDependency = PackageDependency(name: name, declaredVersion: version, type: type)
+        do {
+            try manifestEditor.updateDependency(
+                originalName: originalDependency.name,
+                originalType: originalDependency.type,
+                with: updatedDependency,
+                in: project.directoryURL
+            )
+            reloadProjectAfterManifestEdit(selecting: updatedDependency.id)
+            if selectedType != nil {
+                selectedType = updatedDependency.type
+            }
+            statusMessage = "已更新 \(updatedDependency.name)，可刷新状态重新检查版本。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "更新依赖失败。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func removeDependency(_ dependency: PackageDependency) -> Bool {
+        guard let project else {
+            errorMessage = "请先打开一个项目。"
+            return false
+        }
+
+        do {
+            try manifestEditor.removeDependency(
+                name: dependency.name,
+                type: dependency.type,
+                from: project.directoryURL
+            )
+            reloadProjectAfterManifestEdit(selecting: nil)
+            statusMessage = "已删除 \(dependency.name)，可刷新状态重新检查版本。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "删除依赖失败。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func addInventoryDependency(
+        name: String,
+        version: String,
+        type: DependencyType,
+        projectPath: String,
+        projectName: String
+    ) -> Bool {
+        let dependency = PackageDependency(name: name, declaredVersion: version, type: type)
+        do {
+            try manifestEditor.addDependency(dependency, to: URL(fileURLWithPath: projectPath))
+            reloadOpenProjectIfNeeded(projectPath: projectPath, selecting: dependency.id)
+            statusMessage = "已在 \(projectName) 中新增 \(dependency.name)。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "新增依赖失败。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateInventoryDependency(
+        record: LocalPackageRecord,
+        usage: LocalPackageUsage,
+        name: String,
+        version: String,
+        type: DependencyType
+    ) -> Bool {
+        guard let originalType = usage.dependencyType else {
+            errorMessage = "这条记录不是 package.json 中的直接依赖声明。"
+            return false
+        }
+
+        let updatedDependency = PackageDependency(name: name, declaredVersion: version, type: type)
+        do {
+            try manifestEditor.updateDependency(
+                originalName: record.name,
+                originalType: originalType,
+                with: updatedDependency,
+                in: URL(fileURLWithPath: usage.projectPath)
+            )
+            reloadOpenProjectIfNeeded(projectPath: usage.projectPath, selecting: updatedDependency.id)
+            statusMessage = "已更新 \(usage.projectName) 中的 \(updatedDependency.name)。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "更新依赖失败。"
+            return false
+        }
+    }
+
+    @discardableResult
+    func removeInventoryDependency(record: LocalPackageRecord, usage: LocalPackageUsage) -> Bool {
+        guard let dependencyType = usage.dependencyType else {
+            errorMessage = "这条记录不是 package.json 中的直接依赖声明。"
+            return false
+        }
+
+        do {
+            try manifestEditor.removeDependency(
+                name: record.name,
+                type: dependencyType,
+                from: URL(fileURLWithPath: usage.projectPath)
+            )
+            reloadOpenProjectIfNeeded(projectPath: usage.projectPath, selecting: nil)
+            statusMessage = "已从 \(usage.projectName) 中删除 \(record.name)。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "删除依赖失败。"
+            return false
+        }
+    }
+
     func scanInventory(at rootURL: URL, includeGlobal: Bool = true) async {
         isScanningInventory = true
         selectedSection = .inventory
@@ -145,6 +408,7 @@ final class AppViewModel: ObservableObject {
         selectedInventorySource = nil
         inventorySearchText = ""
         selectedInventoryRecordID = nil
+        inventoryUpdateChecks = [:]
 
         if let warning = snapshot.warnings.first {
             errorMessage = warning
@@ -159,6 +423,213 @@ final class AppViewModel: ObservableObject {
         inventorySearchText = ""
         selectedInventorySource = nil
         selectedInventoryRecordID = nil
+    }
+
+    func rescanCurrentInventory() async {
+        guard let inventorySnapshot else { return }
+        await scanInventory(at: inventorySnapshot.rootURL, includeGlobal: inventorySnapshot.globalRootURL != nil)
+    }
+
+    func installInventoryPackage(specifier: String, dependencyType: DependencyType, target: InventoryManagementTarget) async -> Bool {
+        await runInventoryManagement(status: "正在安装 \(specifier)...", failureStatus: "安装失败。") {
+            try await inventoryManager.install(
+                specifier: specifier,
+                dependencyType: dependencyType,
+                target: target.target
+            )
+            statusMessage = "已安装 \(specifier) 到 \(target.title)。"
+        }
+    }
+
+    func checkInventoryUpdates(records: [LocalPackageRecord]) async -> Bool {
+        let uniqueRecords = Array(Dictionary(grouping: records, by: \.id).compactMap { $0.value.first })
+        guard !uniqueRecords.isEmpty else { return false }
+
+        isManagingInventory = true
+        errorMessage = nil
+        statusMessage = "正在检测 \(uniqueRecords.count) 个包的最新版本..."
+
+        var successCount = 0
+        var updateCount = 0
+        var firstError: String?
+
+        for record in uniqueRecords {
+            do {
+                let latest = try await inventoryManager.latestVersion(
+                    for: record.name,
+                    workingDirectory: inventoryWorkingDirectory(for: record)
+                )
+                let check = InventoryUpdateCheck(latestVersion: latest, checkedAt: Date())
+                inventoryUpdateChecks[record.id] = check
+                successCount += 1
+                if check.isUpdateAvailable(currentVersion: record.version) {
+                    updateCount += 1
+                }
+            } catch {
+                if firstError == nil {
+                    firstError = localizedMessage(for: error)
+                }
+            }
+        }
+
+        if let firstError, successCount == 0 {
+            errorMessage = firstError
+            statusMessage = "版本检测失败。"
+            isManagingInventory = false
+            return false
+        }
+
+        errorMessage = firstError
+        statusMessage = updateCount == 0 ? "版本检测完成：没有发现可更新包。" : "版本检测完成：发现 \(updateCount) 个可更新包。"
+        isManagingInventory = false
+        return true
+    }
+
+    func updateInventoryPackageToLatest(_ record: LocalPackageRecord) async -> Bool {
+        await runInventoryManagement(status: "正在更新 \(record.name)...", failureStatus: "更新失败。") {
+            try await inventoryManager.updateToLatest(
+                name: record.name,
+                dependencyType: primaryUsage(for: record)?.dependencyType,
+                target: inventoryTarget(for: record)
+            )
+            statusMessage = "已更新 \(record.name)。"
+        }
+    }
+
+    func uninstallInventoryPackage(_ record: LocalPackageRecord) async -> Bool {
+        await runInventoryManagement(status: "正在卸载 \(record.name)...", failureStatus: "卸载失败。") {
+            try await inventoryManager.uninstall(
+                name: record.name,
+                target: inventoryTarget(for: record)
+            )
+            statusMessage = "已卸载 \(record.name)。"
+        }
+    }
+
+    func deleteInventoryPackageDirectly(_ record: LocalPackageRecord) -> Bool {
+        do {
+            if record.source == .manifestDeclaration, let usage = primaryUsage(for: record) {
+                return removeInventoryDependency(record: record, usage: usage)
+            }
+
+            try inventoryManager.deleteInstalledPackage(record: record)
+            statusMessage = "已直接删除 \(record.name) 的本地安装目录。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "删除失败。"
+            return false
+        }
+    }
+
+    func updateInventoryPackageMetadata(
+        record: LocalPackageRecord,
+        name: String,
+        version: String,
+        resolvedURL: String?
+    ) -> Bool {
+        do {
+            if record.source == .manifestDeclaration, let usage = primaryUsage(for: record) {
+                return updateInventoryDependency(
+                    record: record,
+                    usage: usage,
+                    name: name,
+                    version: version,
+                    type: usage.dependencyType ?? .production
+                )
+            }
+
+            try inventoryManager.updateInstalledPackageMetadata(
+                record: record,
+                name: name,
+                version: version,
+                resolvedURL: resolvedURL
+            )
+            statusMessage = "已修改 \(record.name) 的本地包信息。"
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "修改信息失败。"
+            return false
+        }
+    }
+
+    private func reloadProjectAfterManifestEdit(selecting selectedID: PackageDependency.ID?) {
+        guard let directoryURL = project?.directoryURL else { return }
+
+        do {
+            var loadedProject = try projectLoader.loadProject(at: directoryURL)
+            loadedProject.dependencies = loadedProject.dependencies.map { dependency in
+                var dependency = dependency
+                dependency.status = .unknown
+                return dependency
+            }
+            project = loadedProject
+            selectedDependencyID = selectedID
+        } catch {
+            self.project = nil
+            selectedDependencyID = nil
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "项目重新读取失败。"
+        }
+    }
+
+    private func reloadOpenProjectIfNeeded(projectPath: String, selecting selectedID: PackageDependency.ID?) {
+        guard project?.directoryURL.standardizedFileURL.path == URL(fileURLWithPath: projectPath).standardizedFileURL.path else {
+            return
+        }
+
+        reloadProjectAfterManifestEdit(selecting: selectedID)
+    }
+
+    private func primaryUsage(for record: LocalPackageRecord) -> LocalPackageUsage? {
+        record.usedBy.first ?? (record.source == .projectInstall ? LocalPackageUsage(
+            projectName: URL(fileURLWithPath: record.sourcePath).lastPathComponent,
+            projectPath: record.sourcePath,
+            dependencyType: nil
+        ) : nil)
+    }
+
+    private func inventoryTarget(for record: LocalPackageRecord) -> PackageInventoryTarget {
+        if record.source == .globalInstall {
+            return .global(nodeModulesURL: URL(fileURLWithPath: record.sourcePath))
+        }
+
+        let projectPath = primaryUsage(for: record)?.projectPath ?? record.sourcePath
+        let directoryURL = URL(fileURLWithPath: projectPath)
+        return .project(directoryURL: directoryURL, packageManager: PackageManager.detect(in: directoryURL))
+    }
+
+    private func inventoryWorkingDirectory(for record: LocalPackageRecord) -> URL {
+        switch inventoryTarget(for: record) {
+        case .project(let directoryURL, _):
+            directoryURL
+        case .global:
+            FileManager.default.homeDirectoryForCurrentUser
+        }
+    }
+
+    private func runInventoryManagement(
+        status: String,
+        failureStatus: String,
+        operation: () async throws -> Void
+    ) async -> Bool {
+        isManagingInventory = true
+        errorMessage = nil
+        statusMessage = status
+
+        do {
+            try await operation()
+            isManagingInventory = false
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = failureStatus
+            isManagingInventory = false
+            return false
+        }
     }
 
     private func localizedMessage(for error: Error) -> String {
