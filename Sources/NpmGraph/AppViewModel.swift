@@ -430,14 +430,11 @@ final class AppViewModel: ObservableObject {
         await scanInventory(at: inventorySnapshot.rootURL, includeGlobal: inventorySnapshot.globalRootURL != nil)
     }
 
-    func installInventoryPackage(specifier: String, dependencyType: DependencyType, target: InventoryManagementTarget) async -> Bool {
-        await runInventoryManagement(status: "正在安装 \(specifier)...", failureStatus: "安装失败。") {
-            try await inventoryManager.install(
-                specifier: specifier,
-                dependencyType: dependencyType,
-                target: target.target
-            )
-            statusMessage = "已安装 \(specifier) 到 \(target.title)。"
+    func installInventoryPackage(commandLine: String, target: InventoryManagementTarget) async -> Bool {
+        let commandLine = commandLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        return await runInventoryManagement(status: "正在执行 \(commandLine)...", failureStatus: "安装失败。") {
+            try await inventoryManager.install(commandLine: commandLine, target: target.target)
+            statusMessage = "已在 \(target.title) 执行 \(commandLine)。"
         }
     }
 

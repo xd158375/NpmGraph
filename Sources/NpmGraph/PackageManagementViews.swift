@@ -19,23 +19,26 @@ struct PackageInstallSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let targets: [InventoryManagementTarget]
-    let onInstall: (String, DependencyType, InventoryManagementTarget) -> Void
+    let onInstall: (String, InventoryManagementTarget) -> Void
 
-    @State private var specifier = ""
-    @State private var dependencyType: DependencyType = .production
+    @State private var commandLine = ""
     @State private var selectedTargetID: InventoryManagementTarget.ID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("安装包")
+            Text("执行安装")
                 .font(.title3.weight(.semibold))
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("包名、版本或 URL")
+                Text("安装命令")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField("react、react@latest、https://...tgz 或 git URL", text: $specifier)
+                TextField("npm install、npm install -D vite、npm install -g npm-check-updates", text: $commandLine)
                     .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                Text("会在所选目标目录中执行；全局安装请在命令里写 -g。只接受 npm、pnpm 或 Yarn 的安装命令。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Picker("安装目标", selection: targetSelection) {
@@ -44,14 +47,6 @@ struct PackageInstallSheet: View {
                 }
             }
             .pickerStyle(.menu)
-
-            Picker("依赖类型", selection: $dependencyType) {
-                ForEach(DependencyType.allCases, id: \.self) { type in
-                    Text(type.shortName).tag(type)
-                }
-            }
-            .pickerStyle(.segmented)
-            .disabled(selectedTarget?.title == "全局 npm")
 
             if let selectedTarget {
                 Text(selectedTarget.subtitle)
@@ -66,17 +61,17 @@ struct PackageInstallSheet: View {
                 Button("取消") {
                     dismiss()
                 }
-                Button("安装") {
+                Button("执行") {
                     if let selectedTarget {
-                        onInstall(specifier, dependencyType, selectedTarget)
+                        onInstall(commandLine, selectedTarget)
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(specifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTarget == nil)
+                .disabled(commandLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTarget == nil)
             }
         }
         .padding(22)
-        .frame(width: 480)
+        .frame(width: 540)
         .onAppear {
             selectedTargetID = selectedTargetID ?? targets.first?.id
         }
@@ -150,13 +145,22 @@ struct PackageMetadataSheet: View {
 struct IconManagementButton: View {
     let systemImage: String
     let title: String
+    var helpText: String?
     var role: ButtonRole?
+    var isDisabled = false
+    var onHoverHelp: ((Bool, CGRect) -> Void)?
     let action: () -> Void
 
+    @State private var buttonFrame: CGRect = .zero
+
     var body: some View {
-        Button(role: role, action: action) {
+        Button(role: role) {
+            guard !isDisabled else { return }
+            action()
+        } label: {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isDisabled ? Color.secondary.opacity(0.45) : Color.primary)
                 .frame(width: 28, height: 26)
                 .background(AppTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
                 .overlay {
@@ -165,6 +169,20 @@ struct IconManagementButton: View {
                 }
         }
         .buttonStyle(PressableButtonStyle())
-        .help(title)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            onHoverHelp?(hovering, buttonFrame)
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        buttonFrame = proxy.frame(in: .named("InventoryManagementHelpSpace"))
+                    }
+                    .onChange(of: proxy.frame(in: .named("InventoryManagementHelpSpace"))) { _, newFrame in
+                        buttonFrame = newFrame
+                    }
+            }
+        }
     }
 }

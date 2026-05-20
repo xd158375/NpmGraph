@@ -85,11 +85,10 @@ private struct InventoryListWorkspace: View {
         .sheet(item: $sheetMode) { mode in
             switch mode {
             case .install:
-                PackageInstallSheet(targets: viewModel.managementTargets) { specifier, dependencyType, target in
+                PackageInstallSheet(targets: viewModel.managementTargets) { commandLine, target in
                     Task {
                         if await viewModel.installInventoryPackage(
-                            specifier: specifier,
-                            dependencyType: dependencyType,
+                            commandLine: commandLine,
                             target: target
                         ) {
                             await viewModel.rescanCurrentInventory()
@@ -202,8 +201,8 @@ private struct InventorySummary: View {
     let sourceCounts: [LocalPackageSource: Int]
 
     var body: some View {
-        HStack(alignment: .center, spacing: 24) {
-            VStack(alignment: .leading, spacing: 7) {
+        HStack(alignment: .center, spacing: 22) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("资产概览")
                     .font(.headline)
                 Text(snapshot.rootURL.path)
@@ -214,15 +213,15 @@ private struct InventorySummary: View {
             }
             .frame(minWidth: 260, maxWidth: .infinity, alignment: .leading)
 
-            MetricBlock(title: "项目", value: "\(snapshot.projectCount)")
-            MetricBlock(title: "包记录", value: "\(snapshot.records.count)")
-            MetricBlock(title: "已安装", value: "\(snapshot.installedPackageCount)")
+            MetricBlock(title: "项目", value: "\(snapshot.projectCount)", valueSize: 22, spacing: 4, minWidth: 86)
+            MetricBlock(title: "包记录", value: "\(snapshot.records.count)", valueSize: 22, spacing: 4, minWidth: 86)
+            MetricBlock(title: "已安装", value: "\(snapshot.installedPackageCount)", valueSize: 22, spacing: 4, minWidth: 86)
 
             SourceCompositionView(totalCount: snapshot.records.count, sourceCounts: sourceCounts)
-                .frame(width: 360, alignment: .leading)
+                .frame(width: 340, alignment: .leading)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 18)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
         .background(AppTheme.panel)
     }
 }
@@ -232,7 +231,7 @@ private struct SourceCompositionView: View {
     let sourceCounts: [LocalPackageSource: Int]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("来源构成")
                     .font(.caption.weight(.semibold))
@@ -256,10 +255,10 @@ private struct SourceCompositionView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 8)
+            .frame(height: 7)
             .background(AppTheme.line.opacity(0.5), in: Capsule())
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 ForEach(LocalPackageSource.allCases, id: \.self) { source in
                     SourceLegendItem(
                         source: source,
@@ -284,8 +283,8 @@ private struct SourceLegendItem: View {
     let total: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
                 Circle()
                     .fill(source.displayColor)
                     .frame(width: 6, height: 6)
@@ -295,7 +294,7 @@ private struct SourceLegendItem: View {
             .font(.caption2.weight(.medium))
             .foregroundStyle(.secondary)
 
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text("\(count)")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
@@ -423,6 +422,8 @@ private struct InventoryRecordList: View {
     let onUninstall: (LocalPackageRecord) -> Void
     let onDelete: (LocalPackageRecord) -> Void
     @State private var expandedGroupIDs: Set<String> = []
+    @State private var hoveredManagementHelp: ManagementHelpPresentation?
+    @State private var pendingManagementHelp: ManagementHelpPresentation?
 
     var body: some View {
         let groups = InventoryGroup.makeGroups(from: records)
@@ -443,44 +444,84 @@ private struct InventoryRecordList: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.panel)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(groups) { group in
-                            InventoryGroupSection(
-                                group: group,
-                                checks: checks,
-                                selectedID: $selectedID,
-                                isBusy: isBusy,
-                                isExpanded: expandedGroupIDs.contains(group.id),
-                                onToggle: {
-                                    if expandedGroupIDs.contains(group.id) {
-                                        expandedGroupIDs.remove(group.id)
-                                    } else {
-                                        expandedGroupIDs.insert(group.id)
-                                    }
-                                },
-                                onSelect: {
-                                    selectedID = $0.id
-                                },
-                                onUpdate: {
-                                    onUpdate($0)
-                                },
-                                onEdit: {
-                                    onEdit($0)
-                                },
-                                onUninstall: {
-                                    onUninstall($0)
-                                },
-                                onDelete: {
-                                    onDelete($0)
-                                }
-                            )
-                            Divider()
+                ZStack(alignment: .topLeading) {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(groups) { group in
+                                InventoryGroupSection(
+                                    group: group,
+                                    checks: checks,
+                                    selectedID: $selectedID,
+                                    isBusy: isBusy,
+                                    isExpanded: expandedGroupIDs.contains(group.id),
+                                    onToggle: {
+                                        if expandedGroupIDs.contains(group.id) {
+                                            expandedGroupIDs.remove(group.id)
+                                        } else {
+                                            expandedGroupIDs.insert(group.id)
+                                        }
+                                    },
+                                    onSelect: {
+                                        selectedID = $0.id
+                                    },
+                                    onUpdate: {
+                                        onUpdate($0)
+                                    },
+                                    onEdit: {
+                                        onEdit($0)
+                                    },
+                                    onUninstall: {
+                                        onUninstall($0)
+                                    },
+                                    onDelete: {
+                                        onDelete($0)
+                                    },
+                                    onShowManagementHelp: showManagementHelp,
+                                    onHideManagementHelp: hideManagementHelp
+                                )
+                                Divider()
+                            }
+                        }
+                    }
+
+                    if let hoveredManagementHelp {
+                        ManagementHelpOverlay(presentation: hoveredManagementHelp)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
                     }
                 }
-                }
+                .coordinateSpace(name: "InventoryManagementHelpSpace")
                 .background(AppTheme.panel)
             }
+        }
+    }
+
+    private func showManagementHelp(_ help: ManagementHelp, anchorFrame: CGRect) {
+        let presentation = ManagementHelpPresentation(help: help, anchorFrame: anchorFrame)
+        pendingManagementHelp = presentation
+        if hoveredManagementHelp != nil {
+            withAnimation(.easeInOut(duration: 0.12)) {
+                hoveredManagementHelp = presentation
+            }
+            return
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard pendingManagementHelp == presentation else { return }
+            withAnimation(.easeInOut(duration: 0.12)) {
+                hoveredManagementHelp = presentation
+            }
+        }
+    }
+
+    private func hideManagementHelp(_ help: ManagementHelp) {
+        if pendingManagementHelp?.help == help {
+            pendingManagementHelp = nil
+        }
+        guard hoveredManagementHelp?.help == help else { return }
+        withAnimation(.easeInOut(duration: 0.12)) {
+            hoveredManagementHelp = nil
         }
     }
 }
@@ -580,6 +621,8 @@ private struct InventoryGroupSection: View {
     let onEdit: (LocalPackageRecord) -> Void
     let onUninstall: (LocalPackageRecord) -> Void
     let onDelete: (LocalPackageRecord) -> Void
+    let onShowManagementHelp: (ManagementHelp, CGRect) -> Void
+    let onHideManagementHelp: (ManagementHelp) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -591,20 +634,10 @@ private struct InventoryGroupSection: View {
                         .frame(width: 14)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(group.title)
-                                .font(.callout.weight(.semibold))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            SourceBadge(source: group.source)
-                            Text("\(group.records.count) 个包")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(group.source.displayColor)
-                                .monospacedDigit()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(group.source.displayColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-                        }
+                        Text(group.title)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
 
                         Text(group.subtitle)
                             .font(.caption)
@@ -612,8 +645,13 @@ private struct InventoryGroupSection: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer()
+                    HStack(spacing: 8) {
+                        SourceBadge(source: group.source)
+                        PackageCountBadge(count: group.records.count, color: group.source.displayColor)
+                    }
+                    .layoutPriority(1)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -646,7 +684,9 @@ private struct InventoryGroupSection: View {
                             },
                             onDelete: {
                                 onDelete(record)
-                            }
+                            },
+                            onShowManagementHelp: onShowManagementHelp,
+                            onHideManagementHelp: onHideManagementHelp
                         )
                         Divider()
                     }
@@ -655,6 +695,22 @@ private struct InventoryGroupSection: View {
                 .background(AppTheme.panel)
             }
         }
+    }
+}
+
+private struct PackageCountBadge: View {
+    let count: Int
+    let color: Color
+
+    var body: some View {
+        Text("\(count) 个包")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -678,6 +734,103 @@ private struct InventoryPackageHeaderRow: View {
     }
 }
 
+private enum ManagementHelp: Equatable {
+    case update
+    case edit
+    case uninstall
+    case delete
+
+    var title: String {
+        switch self {
+        case .update:
+            "更新"
+        case .edit:
+            "修改信息"
+        case .uninstall:
+            "卸载"
+        case .delete:
+            "直接删除"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .update:
+            "通过包管理器把这个包更新到可用的最新版本。只有检测到新版本时可用。"
+        case .edit:
+            "编辑本地 package.json 里的包名、版本或来源记录，不会重新下载包。"
+        case .uninstall:
+            "通过 npm、pnpm 或 Yarn 卸载该包，通常会同步更新项目依赖声明和锁文件。"
+        case .delete:
+            "跳过包管理器，直接删除本地安装目录；不会修改 package.json 或锁文件。"
+        }
+    }
+}
+
+private struct ManagementHelpPresentation: Equatable {
+    let help: ManagementHelp
+    let anchorFrame: CGRect
+}
+
+private struct ManagementHelpOverlay: View {
+    private let tooltipWidth: CGFloat = 260
+    private let estimatedTooltipHeight: CGFloat = 76
+    private let margin: CGFloat = 10
+
+    let presentation: ManagementHelpPresentation
+
+    var body: some View {
+        GeometryReader { proxy in
+            ManagementHelpPopover(help: presentation.help)
+                .position(position(in: proxy.size))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func position(in size: CGSize) -> CGPoint {
+        let frame = presentation.anchorFrame
+        let leftX = frame.minX - margin - tooltipWidth / 2
+        let rightX = frame.maxX + margin + tooltipWidth / 2
+        let unclampedX = leftX >= margin + tooltipWidth / 2 ? leftX : rightX
+        let x = min(
+            max(unclampedX, margin + tooltipWidth / 2),
+            max(margin + tooltipWidth / 2, size.width - margin - tooltipWidth / 2)
+        )
+        let y = min(
+            max(frame.midY, margin + estimatedTooltipHeight / 2),
+            max(margin + estimatedTooltipHeight / 2, size.height - margin - estimatedTooltipHeight / 2)
+        )
+
+        return CGPoint(x: x, y: y)
+    }
+}
+
+private struct ManagementHelpPopover: View {
+    let help: ManagementHelp
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(help.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(help.message)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(width: 260, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(AppTheme.line, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
+    }
+}
+
 private struct InventoryRecordRow: View {
     let record: LocalPackageRecord
     let check: InventoryUpdateCheck?
@@ -688,6 +841,8 @@ private struct InventoryRecordRow: View {
     let onEdit: () -> Void
     let onUninstall: () -> Void
     let onDelete: () -> Void
+    let onShowManagementHelp: (ManagementHelp, CGRect) -> Void
+    let onHideManagementHelp: (ManagementHelp) -> Void
 
     var body: some View {
         Button(action: onSelect) {
@@ -712,12 +867,38 @@ private struct InventoryRecordRow: View {
                     .frame(width: 180, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    IconManagementButton(systemImage: "arrow.up.circle", title: "更新", action: onUpdate)
-                        .disabled(!isUpdateAvailable || isBusy)
-                    IconManagementButton(systemImage: "pencil", title: "修改信息", action: onEdit)
-                    IconManagementButton(systemImage: "minus.circle", title: "卸载", role: .destructive, action: onUninstall)
-                        .disabled(isBusy)
-                    IconManagementButton(systemImage: "trash", title: "直接删除", role: .destructive, action: onDelete)
+                    IconManagementButton(
+                        systemImage: "arrow.up.circle",
+                        title: ManagementHelp.update.title,
+                        helpText: ManagementHelp.update.message,
+                        isDisabled: !isUpdateAvailable || isBusy,
+                        onHoverHelp: { updateManagementHelp(.update, isHovering: $0, anchorFrame: $1) },
+                        action: onUpdate
+                    )
+                    IconManagementButton(
+                        systemImage: "pencil",
+                        title: ManagementHelp.edit.title,
+                        helpText: ManagementHelp.edit.message,
+                        onHoverHelp: { updateManagementHelp(.edit, isHovering: $0, anchorFrame: $1) },
+                        action: onEdit
+                    )
+                    IconManagementButton(
+                        systemImage: "minus.circle",
+                        title: ManagementHelp.uninstall.title,
+                        helpText: ManagementHelp.uninstall.message,
+                        role: .destructive,
+                        isDisabled: isBusy,
+                        onHoverHelp: { updateManagementHelp(.uninstall, isHovering: $0, anchorFrame: $1) },
+                        action: onUninstall
+                    )
+                    IconManagementButton(
+                        systemImage: "trash",
+                        title: ManagementHelp.delete.title,
+                        helpText: ManagementHelp.delete.message,
+                        role: .destructive,
+                        onHoverHelp: { updateManagementHelp(.delete, isHovering: $0, anchorFrame: $1) },
+                        action: onDelete
+                    )
                 }
                 .frame(width: 150, alignment: .trailing)
             }
@@ -731,6 +912,14 @@ private struct InventoryRecordRow: View {
 
     private var isUpdateAvailable: Bool {
         check?.isUpdateAvailable(currentVersion: record.version) ?? false
+    }
+
+    private func updateManagementHelp(_ help: ManagementHelp, isHovering: Bool, anchorFrame: CGRect) {
+        if isHovering {
+            onShowManagementHelp(help, anchorFrame)
+        } else {
+            onHideManagementHelp(help)
+        }
     }
 }
 

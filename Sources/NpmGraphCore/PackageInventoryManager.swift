@@ -7,6 +7,7 @@ public enum PackageInventoryTarget: Equatable, Sendable {
 
 public enum PackageInventoryError: Error, Equatable, LocalizedError {
     case invalidPackageSpecifier
+    case invalidInstallCommand
     case invalidPackageName
     case unsupportedRecordSource
     case missingInstalledPackage(String)
@@ -17,6 +18,8 @@ public enum PackageInventoryError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidPackageSpecifier:
             "包名、版本范围或 URL 不能为空。"
+        case .invalidInstallCommand:
+            "请输入 npm install、npm i、pnpm add 或 yarn add 开头的安装命令。"
         case .invalidPackageName:
             "包名不能为空。"
         case .unsupportedRecordSource:
@@ -69,6 +72,20 @@ public struct PackageInventoryManager: @unchecked Sendable {
         }
 
         try await runAndValidate(command, arguments: arguments, workingDirectory: workingDirectory)
+    }
+
+    public func install(commandLine: String, target: PackageInventoryTarget) async throws {
+        let command = try InstallCommand.parse(commandLine)
+
+        let workingDirectory: URL
+        switch target {
+        case .project(let directoryURL, _):
+            workingDirectory = directoryURL
+        case .global:
+            workingDirectory = FileManager.default.homeDirectoryForCurrentUser
+        }
+
+        try await runAndValidate(command.executable, arguments: command.arguments, workingDirectory: workingDirectory)
     }
 
     public func uninstall(name: String, target: PackageInventoryTarget) async throws {
@@ -232,6 +249,107 @@ public struct PackageInventoryManager: @unchecked Sendable {
             )
         }
         return result
+    }
+}
+
+private struct InstallCommand {
+    let executable: String
+    let arguments: [String]
+
+    static func parse(_ commandLine: String) throws -> InstallCommand {
+        var tokens = try tokenize(commandLine)
+        if tokens.first == "$" {
+            tokens.removeFirst()
+        }
+
+        guard tokens.count >= 2 else {
+            throw PackageInventoryError.invalidInstallCommand
+        }
+
+        let executable = tokens[0]
+        let subcommand = tokens[1]
+        let arguments = Array(tokens.dropFirst())
+
+        guard isSupportedInstallCommand(executable: executable, subcommand: subcommand),
+              !containsShellControlToken(arguments)
+        else {
+            throw PackageInventoryError.invalidInstallCommand
+        }
+
+        return InstallCommand(executable: executable, arguments: arguments)
+    }
+
+    private static func isSupportedInstallCommand(executable: String, subcommand: String) -> Bool {
+        switch executable {
+        case "npm":
+            subcommand == "install" || subcommand == "i"
+        case "pnpm":
+            subcommand == "install" || subcommand == "i" || subcommand == "add"
+        case "yarn":
+            subcommand == "install" || subcommand == "add"
+        default:
+            false
+        }
+    }
+
+    private static func containsShellControlToken(_ tokens: [String]) -> Bool {
+        tokens.contains { token in
+            [";", "&&", "||", "|", ">", ">>", "<"].contains(token)
+        }
+    }
+
+    private static func tokenize(_ commandLine: String) throws -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var quote: Character?
+        var isEscaping = false
+
+        for character in commandLine.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if isEscaping {
+                current.append(character)
+                isEscaping = false
+                continue
+            }
+
+            if character == "\\" {
+                isEscaping = true
+                continue
+            }
+
+            if let activeQuote = quote {
+                if character == activeQuote {
+                    quote = nil
+                } else {
+                    current.append(character)
+                }
+                continue
+            }
+
+            if character == "\"" || character == "'" {
+                quote = character
+                continue
+            }
+
+            if character.isWhitespace {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+                continue
+            }
+
+            current.append(character)
+        }
+
+        guard quote == nil, !isEscaping else {
+            throw PackageInventoryError.invalidInstallCommand
+        }
+
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+
+        return tokens
     }
 }
 

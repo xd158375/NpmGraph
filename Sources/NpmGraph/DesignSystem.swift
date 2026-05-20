@@ -64,20 +64,33 @@ struct MetricBlock: View {
     let title: String
     let value: String
     let note: String?
+    let valueSize: CGFloat
+    let spacing: CGFloat
+    let minWidth: CGFloat
 
-    init(title: String, value: String, note: String? = nil) {
+    init(
+        title: String,
+        value: String,
+        note: String? = nil,
+        valueSize: CGFloat = 24,
+        spacing: CGFloat = 5,
+        minWidth: CGFloat = 96
+    ) {
         self.title = title
         self.value = value
         self.note = note
+        self.valueSize = valueSize
+        self.spacing = spacing
+        self.minWidth = minWidth
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: spacing) {
             Text(title)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 24, weight: .semibold, design: .rounded))
+                .font(.system(size: valueSize, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
             if let note {
@@ -87,7 +100,7 @@ struct MetricBlock: View {
                     .lineLimit(1)
             }
         }
-        .frame(minWidth: 96, alignment: .leading)
+        .frame(minWidth: minWidth, alignment: .leading)
     }
 }
 
