@@ -200,6 +200,8 @@ struct StatusStrip: View {
     let message: String
     let errorMessage: String?
     let isBusy: Bool
+    var canCancel = false
+    var onCancel: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 9) {
@@ -218,6 +220,22 @@ struct StatusStrip: View {
                 .truncationMode(.tail)
 
             Spacer()
+
+            if canCancel, let onCancel {
+                Button(role: .cancel, action: onCancel) {
+                    Label("取消", systemImage: "xmark.circle")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(AppTheme.line, lineWidth: 1)
+                        }
+                }
+                .buttonStyle(PressableButtonStyle())
+                .help("中断当前包管理命令")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

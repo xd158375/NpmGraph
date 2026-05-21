@@ -29,6 +29,37 @@ struct InventoryUpdateCheck: Equatable {
     }
 }
 
+extension LocalPackageRecord {
+    var canUpdateToLatestThroughPackageManager: Bool {
+        switch source {
+        case .globalInstall:
+            true
+        case .projectInstall:
+            usedBy.contains { $0.dependencyType != nil }
+        case .manifestDeclaration:
+            false
+        }
+    }
+}
+
+private struct InventoryRecordReference {
+    let name: String
+    let source: LocalPackageSource
+    let sourcePath: String
+
+    init(_ record: LocalPackageRecord) {
+        name = record.name
+        source = record.source
+        sourcePath = record.sourcePath
+    }
+
+    func matches(_ record: LocalPackageRecord) -> Bool {
+        record.name == name
+            && record.source == source
+            && record.sourcePath == sourcePath
+    }
+}
+
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var selectedSection: AppSection = .inventory
@@ -44,6 +75,8 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var isChecking = false
     @Published private(set) var isScanningInventory = false
     @Published private(set) var isManagingInventory = false
+    @Published private(set) var canCancelInventoryOperation = false
+    @Published private(set) var activeInventoryOperationRecordID: LocalPackageRecord.ID?
     @Published private(set) var statusMessage = "选择一个含 package.json 的项目目录。"
     @Published private(set) var errorMessage: String?
 
@@ -52,6 +85,7 @@ final class AppViewModel: ObservableObject {
     private let inventoryManager: PackageInventoryManager
     private let outdatedService: OutdatedService
     private let inventoryScanner: LocalNpmInventoryScanner
+    private var inventoryOperationTask: Task<Result<Void, Error>, Never>?
 
     init(
         projectLoader: ProjectLoader = ProjectLoader(),
@@ -397,18 +431,19 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func scanInventory(at rootURL: URL, includeGlobal: Bool = true) async {
+    func scanInventory(at rootURL: URL, includeGlobal: Bool = true, preservingUpdateChecks: Bool = false) async {
         isScanningInventory = true
         selectedSection = .inventory
         errorMessage = nil
         statusMessage = "正在扫描 \(rootURL.path)..."
 
+        let previousUpdateChecks = preservingUpdateChecks ? inventoryUpdateChecks : [:]
         let snapshot = await inventoryScanner.scan(rootURL: rootURL, includeGlobal: includeGlobal)
         inventorySnapshot = snapshot
         selectedInventorySource = nil
         inventorySearchText = ""
         selectedInventoryRecordID = nil
-        inventoryUpdateChecks = [:]
+        inventoryUpdateChecks = preservedUpdateChecks(previousUpdateChecks, for: snapshot.records)
 
         if let warning = snapshot.warnings.first {
             errorMessage = warning
@@ -425,16 +460,36 @@ final class AppViewModel: ObservableObject {
         selectedInventoryRecordID = nil
     }
 
-    func rescanCurrentInventory() async {
+    func rescanCurrentInventory(rechecking record: LocalPackageRecord? = nil) async {
         guard let inventorySnapshot else { return }
-        await scanInventory(at: inventorySnapshot.rootURL, includeGlobal: inventorySnapshot.globalRootURL != nil)
+        let reference = record.map(InventoryRecordReference.init)
+        await scanInventory(
+            at: inventorySnapshot.rootURL,
+            includeGlobal: inventorySnapshot.globalRootURL != nil,
+            preservingUpdateChecks: true
+        )
+
+        guard let reference, let refreshedSnapshot = self.inventorySnapshot else { return }
+        let refreshedRecords = refreshedSnapshot.records.filter(reference.matches)
+        if !refreshedRecords.isEmpty {
+            selectedInventoryRecordID = refreshedRecords.first?.id
+            _ = await checkInventoryUpdates(records: refreshedRecords)
+        }
+    }
+
+    private func preservedUpdateChecks(
+        _ checks: [LocalPackageRecord.ID: InventoryUpdateCheck],
+        for records: [LocalPackageRecord]
+    ) -> [LocalPackageRecord.ID: InventoryUpdateCheck] {
+        let recordIDs = Set(records.map(\.id))
+        return checks.filter { recordIDs.contains($0.key) }
     }
 
     func installInventoryPackage(commandLine: String, target: InventoryManagementTarget) async -> Bool {
         let commandLine = commandLine.trimmingCharacters(in: .whitespacesAndNewlines)
         return await runInventoryManagement(status: "正在执行 \(commandLine)...", failureStatus: "安装失败。") {
-            try await inventoryManager.install(commandLine: commandLine, target: target.target)
-            statusMessage = "已在 \(target.title) 执行 \(commandLine)。"
+            try await self.inventoryManager.install(commandLine: commandLine, target: target.target)
+            self.statusMessage = "已在 \(target.title) 执行 \(commandLine)。"
         }
     }
 
@@ -459,7 +514,8 @@ final class AppViewModel: ObservableObject {
                 let check = InventoryUpdateCheck(latestVersion: latest, checkedAt: Date())
                 inventoryUpdateChecks[record.id] = check
                 successCount += 1
-                if check.isUpdateAvailable(currentVersion: record.version) {
+                if check.isUpdateAvailable(currentVersion: record.version),
+                   record.canUpdateToLatestThroughPackageManager {
                     updateCount += 1
                 }
             } catch {
@@ -483,23 +539,23 @@ final class AppViewModel: ObservableObject {
     }
 
     func updateInventoryPackageToLatest(_ record: LocalPackageRecord) async -> Bool {
-        await runInventoryManagement(status: "正在更新 \(record.name)...", failureStatus: "更新失败。") {
-            try await inventoryManager.updateToLatest(
+        await runInventoryManagement(status: "正在更新 \(record.name)...", failureStatus: "更新失败。", recordID: record.id) {
+            try await self.inventoryManager.updateToLatest(
                 name: record.name,
-                dependencyType: primaryUsage(for: record)?.dependencyType,
-                target: inventoryTarget(for: record)
+                dependencyType: self.primaryUsage(for: record)?.dependencyType,
+                target: self.inventoryTarget(for: record)
             )
-            statusMessage = "已更新 \(record.name)。"
+            self.statusMessage = "已更新 \(record.name)。"
         }
     }
 
     func uninstallInventoryPackage(_ record: LocalPackageRecord) async -> Bool {
-        await runInventoryManagement(status: "正在卸载 \(record.name)...", failureStatus: "卸载失败。") {
-            try await inventoryManager.uninstall(
+        await runInventoryManagement(status: "正在卸载 \(record.name)...", failureStatus: "卸载失败。", recordID: record.id) {
+            try await self.inventoryManager.uninstall(
                 name: record.name,
-                target: inventoryTarget(for: record)
+                target: self.inventoryTarget(for: record)
             )
-            statusMessage = "已卸载 \(record.name)。"
+            self.statusMessage = "已卸载 \(record.name)。"
         }
     }
 
@@ -551,6 +607,12 @@ final class AppViewModel: ObservableObject {
             statusMessage = "修改信息失败。"
             return false
         }
+    }
+
+    func cancelInventoryOperation() {
+        guard let inventoryOperationTask else { return }
+        statusMessage = "正在取消当前操作..."
+        inventoryOperationTask.cancel()
     }
 
     private func reloadProjectAfterManifestEdit(selecting selectedID: PackageDependency.ID?) {
@@ -611,20 +673,48 @@ final class AppViewModel: ObservableObject {
     private func runInventoryManagement(
         status: String,
         failureStatus: String,
-        operation: () async throws -> Void
+        recordID: LocalPackageRecord.ID? = nil,
+        operation: @escaping () async throws -> Void
     ) async -> Bool {
+        guard inventoryOperationTask == nil else {
+            errorMessage = "已有包管理操作正在执行。"
+            return false
+        }
+
         isManagingInventory = true
+        canCancelInventoryOperation = true
+        activeInventoryOperationRecordID = recordID
         errorMessage = nil
         statusMessage = status
 
-        do {
-            try await operation()
-            isManagingInventory = false
+        let task = Task { @MainActor in
+            do {
+                try Task.checkCancellation()
+                try await operation()
+                try Task.checkCancellation()
+                return Result<Void, Error>.success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        inventoryOperationTask = task
+        let result = await task.value
+        inventoryOperationTask = nil
+        canCancelInventoryOperation = false
+        activeInventoryOperationRecordID = nil
+        isManagingInventory = false
+
+        switch result {
+        case .success:
             return true
-        } catch {
+        case .failure(_ as CancellationError):
+            errorMessage = nil
+            statusMessage = "已取消当前操作。"
+            return false
+        case .failure(let error):
             errorMessage = localizedMessage(for: error)
             statusMessage = failureStatus
-            isManagingInventory = false
             return false
         }
     }

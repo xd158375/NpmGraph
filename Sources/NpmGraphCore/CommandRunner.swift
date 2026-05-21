@@ -33,6 +33,61 @@ public enum CommandError: Error, Equatable, LocalizedError {
     }
 }
 
+private final class RunningProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var isCancelled = false
+
+    func set(_ process: Process) {
+        let shouldTerminate: Bool
+        lock.lock()
+        self.process = process
+        shouldTerminate = isCancelled
+        lock.unlock()
+
+        if shouldTerminate {
+            terminateIfRunning(process)
+        }
+    }
+
+    func cancel() {
+        let process: Process?
+        lock.lock()
+        isCancelled = true
+        process = self.process
+        lock.unlock()
+
+        if let process {
+            terminateIfRunning(process)
+        }
+    }
+
+    func terminateIfCancelled() {
+        let process: Process?
+        let shouldTerminate: Bool
+        lock.lock()
+        process = self.process
+        shouldTerminate = isCancelled
+        lock.unlock()
+
+        if shouldTerminate, let process {
+            terminateIfRunning(process)
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            process = nil
+        }
+    }
+
+    private func terminateIfRunning(_ process: Process) {
+        if process.isRunning {
+            process.terminate()
+        }
+    }
+}
+
 public struct ProcessCommandRunner: CommandRunning {
     public init() {}
 
@@ -41,36 +96,53 @@ public struct ProcessCommandRunner: CommandRunning {
             throw CommandError.executableNotFound(command)
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
+        try Task.checkCancellation()
 
-            process.executableURL = executableURL
-            process.arguments = arguments
-            process.currentDirectoryURL = workingDirectory
-            process.environment = Self.launchEnvironment()
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
+        let runningProcess = RunningProcess()
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let process = Process()
+                let outputPipe = Pipe()
+                let errorPipe = Pipe()
 
-            process.terminationHandler = { finishedProcess in
-                let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(data: outputData, encoding: .utf8) ?? ""
-                let error = String(data: errorData, encoding: .utf8) ?? ""
-                continuation.resume(returning: CommandResult(
-                    exitCode: finishedProcess.terminationStatus,
-                    standardOutput: output,
-                    standardError: error
-                ))
+                process.executableURL = executableURL
+                process.arguments = arguments
+                process.currentDirectoryURL = workingDirectory
+                process.environment = Self.launchEnvironment()
+                process.standardOutput = outputPipe
+                process.standardError = errorPipe
+                runningProcess.set(process)
+
+                process.terminationHandler = { finishedProcess in
+                    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                    let output = String(data: outputData, encoding: .utf8) ?? ""
+                    let error = String(data: errorData, encoding: .utf8) ?? ""
+                    runningProcess.clear()
+                    continuation.resume(returning: CommandResult(
+                        exitCode: finishedProcess.terminationStatus,
+                        standardOutput: output,
+                        standardError: error
+                    ))
+                }
+
+                do {
+                    try process.run()
+                    runningProcess.terminateIfCancelled()
+                } catch {
+                    runningProcess.clear()
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(throwing: CommandError.launchFailed(error.localizedDescription))
+                    }
+                }
             }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: CommandError.launchFailed(error.localizedDescription))
-            }
+        } onCancel: {
+            runningProcess.cancel()
         }
+        try Task.checkCancellation()
+        return result
     }
 
     static func executableSearchPaths(

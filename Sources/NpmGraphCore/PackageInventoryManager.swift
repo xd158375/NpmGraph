@@ -240,7 +240,9 @@ public struct PackageInventoryManager: @unchecked Sendable {
         arguments: [String],
         workingDirectory: URL
     ) async throws -> CommandResult {
+        try Task.checkCancellation()
         let result = try await runner.run(command, arguments: arguments, workingDirectory: workingDirectory)
+        try Task.checkCancellation()
         if result.exitCode != 0 {
             throw PackageInventoryError.commandFailed(
                 command: command,

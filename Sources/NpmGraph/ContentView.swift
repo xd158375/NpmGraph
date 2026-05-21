@@ -41,7 +41,9 @@ struct ContentView: View {
                 StatusStrip(
                     message: viewModel.statusMessage,
                     errorMessage: viewModel.errorMessage,
-                    isBusy: viewModel.isBusy
+                    isBusy: viewModel.isBusy,
+                    canCancel: viewModel.canCancelInventoryOperation,
+                    onCancel: viewModel.cancelInventoryOperation
                 )
             }
         }

@@ -70,7 +70,15 @@ private struct InventoryListWorkspace: View {
                     checks: viewModel.inventoryUpdateChecks,
                     selectedID: $viewModel.selectedInventoryRecordID,
                     isBusy: viewModel.isManagingInventory,
+                    activeOperationRecordID: viewModel.activeInventoryOperationRecordID,
+                    canCancelOperation: viewModel.canCancelInventoryOperation,
                     onUpdate: update,
+                    onCheckUpdates: { records in
+                        Task {
+                            await viewModel.checkInventoryUpdates(records: records)
+                        }
+                    },
+                    onCancelOperation: viewModel.cancelInventoryOperation,
                     onEdit: { sheetMode = .metadata($0) },
                     onUninstall: { packageToUninstall = $0 },
                     onDelete: { packageToDelete = $0 }
@@ -147,7 +155,7 @@ private struct InventoryListWorkspace: View {
     private func update(_ record: LocalPackageRecord) {
         Task {
             if await viewModel.updateInventoryPackageToLatest(record) {
-                await viewModel.rescanCurrentInventory()
+                await viewModel.rescanCurrentInventory(rechecking: record)
             }
         }
     }
@@ -417,7 +425,11 @@ private struct InventoryRecordList: View {
     let checks: [LocalPackageRecord.ID: InventoryUpdateCheck]
     @Binding var selectedID: LocalPackageRecord.ID?
     let isBusy: Bool
+    let activeOperationRecordID: LocalPackageRecord.ID?
+    let canCancelOperation: Bool
     let onUpdate: (LocalPackageRecord) -> Void
+    let onCheckUpdates: ([LocalPackageRecord]) -> Void
+    let onCancelOperation: () -> Void
     let onEdit: (LocalPackageRecord) -> Void
     let onUninstall: (LocalPackageRecord) -> Void
     let onDelete: (LocalPackageRecord) -> Void
@@ -453,6 +465,8 @@ private struct InventoryRecordList: View {
                                     checks: checks,
                                     selectedID: $selectedID,
                                     isBusy: isBusy,
+                                    activeOperationRecordID: activeOperationRecordID,
+                                    canCancelOperation: canCancelOperation,
                                     isExpanded: expandedGroupIDs.contains(group.id),
                                     onToggle: {
                                         if expandedGroupIDs.contains(group.id) {
@@ -467,6 +481,10 @@ private struct InventoryRecordList: View {
                                     onUpdate: {
                                         onUpdate($0)
                                     },
+                                    onCheckUpdates: {
+                                        onCheckUpdates(group.records)
+                                    },
+                                    onCancelOperation: onCancelOperation,
                                     onEdit: {
                                         onEdit($0)
                                     },
@@ -614,10 +632,14 @@ private struct InventoryGroupSection: View {
     let checks: [LocalPackageRecord.ID: InventoryUpdateCheck]
     @Binding var selectedID: LocalPackageRecord.ID?
     let isBusy: Bool
+    let activeOperationRecordID: LocalPackageRecord.ID?
+    let canCancelOperation: Bool
     let isExpanded: Bool
     let onToggle: () -> Void
     let onSelect: (LocalPackageRecord) -> Void
     let onUpdate: (LocalPackageRecord) -> Void
+    let onCheckUpdates: () -> Void
+    let onCancelOperation: () -> Void
     let onEdit: (LocalPackageRecord) -> Void
     let onUninstall: (LocalPackageRecord) -> Void
     let onDelete: (LocalPackageRecord) -> Void
@@ -626,39 +648,43 @@ private struct InventoryGroupSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: onToggle) {
-                HStack(spacing: 12) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(group.title)
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        Text(group.subtitle)
-                            .font(.caption)
+            HStack(spacing: 12) {
+                Button(action: onToggle) {
+                    HStack(spacing: 12) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(width: 14)
 
-                    HStack(spacing: 8) {
-                        SourceBadge(source: group.source)
-                        PackageCountBadge(count: group.records.count, color: group.source.displayColor)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.title)
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Text(group.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .layoutPriority(1)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(isExpanded ? AppTheme.canvas : AppTheme.panel)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 8) {
+                    GroupUpdateCheckButton(isDisabled: isBusy || group.records.isEmpty, action: onCheckUpdates)
+                    SourceBadge(source: group.source)
+                    PackageCountBadge(count: group.records.count, color: group.source.displayColor)
+                }
+                .layoutPriority(1)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(isExpanded ? AppTheme.canvas : AppTheme.panel)
 
             if isExpanded {
                 VStack(spacing: 0) {
@@ -670,12 +696,15 @@ private struct InventoryGroupSection: View {
                             check: checks[record.id],
                             isSelected: selectedID == record.id,
                             isBusy: isBusy,
+                            isActiveOperation: activeOperationRecordID == record.id,
+                            canCancelOperation: canCancelOperation,
                             onSelect: {
                                 onSelect(record)
                             },
                             onUpdate: {
                                 onUpdate(record)
                             },
+                            onCancelOperation: onCancelOperation,
                             onEdit: {
                                 onEdit(record)
                             },
@@ -695,6 +724,33 @@ private struct InventoryGroupSection: View {
                 .background(AppTheme.panel)
             }
         }
+    }
+}
+
+private struct GroupUpdateCheckButton: View {
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            action()
+        } label: {
+            Label("检测更新", systemImage: "arrow.triangle.2.circlepath")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(isDisabled ? Color.secondary.opacity(0.55) : AppTheme.accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(AppTheme.accent.opacity(isDisabled ? 0.05 : 0.10), in: RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(isDisabled ? AppTheme.line.opacity(0.55) : AppTheme.accent.opacity(0.18), lineWidth: 1)
+                }
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(isDisabled)
+        .help("检测这个位置下所有包的最新版本")
     }
 }
 
@@ -756,7 +812,7 @@ private enum ManagementHelp: Equatable {
     var message: String {
         switch self {
         case .update:
-            "通过包管理器把这个包更新到可用的最新版本。只有检测到新版本时可用。"
+            "通过包管理器把这个包更新到可用的最新版本。仅适用于全局包或 package.json 中的直接依赖。"
         case .edit:
             "编辑本地 package.json 里的包名、版本或来源记录，不会重新下载包。"
         case .uninstall:
@@ -836,8 +892,11 @@ private struct InventoryRecordRow: View {
     let check: InventoryUpdateCheck?
     let isSelected: Bool
     let isBusy: Bool
+    let isActiveOperation: Bool
+    let canCancelOperation: Bool
     let onSelect: () -> Void
     let onUpdate: () -> Void
+    let onCancelOperation: () -> Void
     let onEdit: () -> Void
     let onUninstall: () -> Void
     let onDelete: () -> Void
@@ -867,14 +926,24 @@ private struct InventoryRecordRow: View {
                     .frame(width: 180, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    IconManagementButton(
-                        systemImage: "arrow.up.circle",
-                        title: ManagementHelp.update.title,
-                        helpText: ManagementHelp.update.message,
-                        isDisabled: !isUpdateAvailable || isBusy,
-                        onHoverHelp: { updateManagementHelp(.update, isHovering: $0, anchorFrame: $1) },
-                        action: onUpdate
-                    )
+                    if isActiveOperation && canCancelOperation {
+                        IconManagementButton(
+                            systemImage: "xmark.circle",
+                            title: "取消",
+                            helpText: "中断当前包管理命令。",
+                            role: .cancel,
+                            action: onCancelOperation
+                        )
+                    } else {
+                        IconManagementButton(
+                            systemImage: "arrow.up.circle",
+                            title: ManagementHelp.update.title,
+                            helpText: ManagementHelp.update.message,
+                            isDisabled: !isUpdateAvailable || isBusy,
+                            onHoverHelp: { updateManagementHelp(.update, isHovering: $0, anchorFrame: $1) },
+                            action: onUpdate
+                        )
+                    }
                     IconManagementButton(
                         systemImage: "pencil",
                         title: ManagementHelp.edit.title,
@@ -911,7 +980,8 @@ private struct InventoryRecordRow: View {
     }
 
     private var isUpdateAvailable: Bool {
-        check?.isUpdateAvailable(currentVersion: record.version) ?? false
+        record.canUpdateToLatestThroughPackageManager
+            && (check?.isUpdateAvailable(currentVersion: record.version) ?? false)
     }
 
     private func updateManagementHelp(_ help: ManagementHelp, isHovering: Bool, anchorFrame: CGRect) {
@@ -957,7 +1027,11 @@ private struct InventoryVersionStatus: View {
             return .secondary
         }
 
-        return check.isUpdateAvailable(currentVersion: record.version) ? AppTheme.warning : AppTheme.accent
+        if check.isUpdateAvailable(currentVersion: record.version) {
+            return record.canUpdateToLatestThroughPackageManager ? AppTheme.warning : .secondary
+        }
+
+        return AppTheme.accent
     }
 
     private var statusText: String {
@@ -970,6 +1044,9 @@ private struct InventoryVersionStatus: View {
         }
 
         if check.isUpdateAvailable(currentVersion: record.version) {
+            if !record.canUpdateToLatestThroughPackageManager {
+                return "随依赖更新 \(check.latestVersion)"
+            }
             return "可更新 \(check.latestVersion)"
         }
 

@@ -169,6 +169,7 @@ struct IconManagementButton: View {
                 }
         }
         .buttonStyle(PressableButtonStyle())
+        .help(helpText ?? title)
         .contentShape(Rectangle())
         .onHover { hovering in
             onHoverHelp?(hovering, buttonFrame)
