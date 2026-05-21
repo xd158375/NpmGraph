@@ -6,9 +6,10 @@ struct NpmGraphApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .frame(minWidth: 1240, minHeight: 760)
+                .frame(minWidth: 920, minHeight: 700)
         }
         .windowStyle(.titleBar)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }

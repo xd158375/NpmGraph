@@ -10,42 +10,92 @@ struct ProjectWorkspace: View {
     var body: some View {
         Group {
             if let project = viewModel.project {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        ProjectSummary(project: project, dependencyCounts: viewModel.dependencyCounts)
-                        Divider()
-                        DependencyGraphPanel(project: project, dependencies: viewModel.filteredDependencies)
-                    }
-                    .frame(minWidth: 520)
+                GeometryReader { proxy in
+                    let sidebarWidth = min(max(proxy.size.width * 0.34, 300), 390)
+                    let usesStackedLayout = proxy.size.width < 760
 
-                    Divider()
+                    if usesStackedLayout {
+                        VStack(spacing: 0) {
+                            ProjectMainPanel(
+                                project: project,
+                                dependencies: viewModel.filteredDependencies,
+                                dependencyCounts: viewModel.dependencyCounts
+                            )
+                            .frame(height: max(360, proxy.size.height * 0.58))
 
-                    VStack(spacing: 0) {
-                        DependencyFilterPanel(
-                            selectedType: $viewModel.selectedType,
-                            searchText: $viewModel.dependencySearchText,
-                            selectedDependency: viewModel.selectedDependency,
-                            dependencyCounts: viewModel.dependencyCounts,
-                            totalCount: project.dependencies.count,
-                            onAdd: {
-                                dependencyEditorMode = .create(defaultType: viewModel.selectedType ?? .production)
-                            },
-                            onEdit: {
-                                if let dependency = viewModel.selectedDependency {
-                                    dependencyEditorMode = .edit(dependency)
+                            Divider()
+
+                            ProjectDependencyPanel(
+                                selectedType: $viewModel.selectedType,
+                                searchText: $viewModel.dependencySearchText,
+                                selectedDependency: viewModel.selectedDependency,
+                                dependencyCounts: viewModel.dependencyCounts,
+                                totalCount: project.dependencies.count,
+                                dependencies: viewModel.filteredDependencies,
+                                selectedDependencyID: $viewModel.selectedDependencyID,
+                                isBusy: viewModel.isBusy,
+                                onAdd: {
+                                    dependencyEditorMode = .create(defaultType: viewModel.selectedType ?? .production)
+                                },
+                                onEdit: {
+                                    if let dependency = viewModel.selectedDependency {
+                                        dependencyEditorMode = .edit(dependency)
+                                    }
+                                },
+                                onDelete: {
+                                    dependencyToDelete = viewModel.selectedDependency
+                                },
+                                onUpdate: {
+                                    if let dependency = viewModel.selectedDependency {
+                                        Task {
+                                            await viewModel.updateProjectDependencyToLatest(dependency)
+                                        }
+                                    }
                                 }
-                            },
-                            onDelete: {
-                                dependencyToDelete = viewModel.selectedDependency
-                            }
-                        )
-                        Divider()
-                        DependencyListPanel(
-                            dependencies: viewModel.filteredDependencies,
-                            selectedID: $viewModel.selectedDependencyID
-                        )
+                            )
+                        }
+                    } else {
+                        HStack(spacing: 0) {
+                            ProjectMainPanel(
+                                project: project,
+                                dependencies: viewModel.filteredDependencies,
+                                dependencyCounts: viewModel.dependencyCounts
+                            )
+                            .frame(minWidth: 0, maxWidth: .infinity)
+
+                            Divider()
+
+                            ProjectDependencyPanel(
+                                selectedType: $viewModel.selectedType,
+                                searchText: $viewModel.dependencySearchText,
+                                selectedDependency: viewModel.selectedDependency,
+                                dependencyCounts: viewModel.dependencyCounts,
+                                totalCount: project.dependencies.count,
+                                dependencies: viewModel.filteredDependencies,
+                                selectedDependencyID: $viewModel.selectedDependencyID,
+                                isBusy: viewModel.isBusy,
+                                onAdd: {
+                                    dependencyEditorMode = .create(defaultType: viewModel.selectedType ?? .production)
+                                },
+                                onEdit: {
+                                    if let dependency = viewModel.selectedDependency {
+                                        dependencyEditorMode = .edit(dependency)
+                                    }
+                                },
+                                onDelete: {
+                                    dependencyToDelete = viewModel.selectedDependency
+                                },
+                                onUpdate: {
+                                    if let dependency = viewModel.selectedDependency {
+                                        Task {
+                                            await viewModel.updateProjectDependencyToLatest(dependency)
+                                        }
+                                    }
+                                }
+                            )
+                            .frame(width: sidebarWidth)
+                        }
                     }
-                    .frame(width: 430)
                 }
             } else {
                 EmptySurfaceView(
@@ -99,6 +149,57 @@ struct ProjectWorkspace: View {
                 }
             }
         )
+    }
+}
+
+private struct ProjectMainPanel: View {
+    let project: NpmProject
+    let dependencies: [PackageDependency]
+    let dependencyCounts: [DependencyType: Int]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ProjectSummary(project: project, dependencyCounts: dependencyCounts)
+            Divider()
+            DependencyGraphPanel(project: project, dependencies: dependencies)
+        }
+    }
+}
+
+private struct ProjectDependencyPanel: View {
+    @Binding var selectedType: DependencyType?
+    @Binding var searchText: String
+    let selectedDependency: PackageDependency?
+    let dependencyCounts: [DependencyType: Int]
+    let totalCount: Int
+    let dependencies: [PackageDependency]
+    @Binding var selectedDependencyID: PackageDependency.ID?
+    let isBusy: Bool
+    let onAdd: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+    let onUpdate: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DependencyFilterPanel(
+                selectedType: $selectedType,
+                searchText: $searchText,
+                selectedDependency: selectedDependency,
+                dependencyCounts: dependencyCounts,
+                totalCount: totalCount,
+                isBusy: isBusy,
+                onAdd: onAdd,
+                onEdit: onEdit,
+                onDelete: onDelete,
+                onUpdate: onUpdate
+            )
+            Divider()
+            DependencyListPanel(
+                dependencies: dependencies,
+                selectedID: $selectedDependencyID
+            )
+        }
     }
 }
 
@@ -167,34 +268,64 @@ private struct ProjectSummary: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 26) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(project.name)
-                    .font(.system(size: 28, weight: .semibold))
-                    .lineLimit(1)
-                Text(project.version.map { "版本 \($0)" } ?? "未声明版本")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(minWidth: 250, maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            wideLayout
+            compactLayout
+        }
+        .padding(20)
+        .background(AppTheme.panel)
+    }
 
-            MetricBlock(title: "包管理器", value: project.packageManager.displayName)
-            MetricBlock(title: "依赖", value: "\(project.dependencies.count)")
-            MetricBlock(title: "可更新", value: "\(outdatedCount)")
+    private var wideLayout: some View {
+        HStack(alignment: .top, spacing: 24) {
+            projectIdentity
+                .frame(minWidth: 210, maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 7) {
-                Text("类型")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    ForEach(DependencyType.allCases, id: \.self) { type in
-                        DependencyToken(type: type, count: dependencyCounts[type, default: 0])
-                    }
+            metrics
+            typeTokens
+        }
+    }
+
+    private var compactLayout: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            projectIdentity
+            metrics
+            typeTokens
+        }
+    }
+
+    private var projectIdentity: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(project.name)
+                .font(.system(size: 26, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(project.version.map { "版本 \($0)" } ?? "未声明版本")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private var metrics: some View {
+        HStack(spacing: 18) {
+            MetricBlock(title: "包管理器", value: project.packageManager.displayName, valueSize: 22, minWidth: 78)
+            MetricBlock(title: "依赖", value: "\(project.dependencies.count)", valueSize: 22, minWidth: 62)
+            MetricBlock(title: "可更新", value: "\(outdatedCount)", valueSize: 22, minWidth: 68)
+        }
+    }
+
+    private var typeTokens: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("类型")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                ForEach(DependencyType.allCases, id: \.self) { type in
+                    DependencyToken(type: type, count: dependencyCounts[type, default: 0])
                 }
             }
         }
-        .padding(22)
-        .background(AppTheme.panel)
     }
 }
 
@@ -225,23 +356,24 @@ private struct DependencyFilterPanel: View {
     let selectedDependency: PackageDependency?
     let dependencyCounts: [DependencyType: Int]
     let totalCount: Int
+    let isBusy: Bool
     let onAdd: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
+    let onUpdate: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("依赖管理")
-                    .font(.headline)
+            ViewThatFits(in: .horizontal) {
+                filterHeader
 
-                Spacer()
-
-                SecondaryActionButton(title: "编辑", systemImage: "pencil", action: onEdit)
-                    .disabled(selectedDependency == nil)
-                SecondaryActionButton(title: "删除", systemImage: "trash", action: onDelete)
-                    .disabled(selectedDependency == nil)
-                PrimaryActionButton(title: "新增", systemImage: "plus", action: onAdd)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("依赖管理")
+                        .font(.headline)
+                    HStack(spacing: 8) {
+                        filterActions
+                    }
+                }
             }
 
             HStack(spacing: 9) {
@@ -275,6 +407,43 @@ private struct DependencyFilterPanel: View {
         }
         .padding(14)
         .background(AppTheme.canvas)
+    }
+
+    private var filterHeader: some View {
+        HStack(spacing: 8) {
+            Text("依赖管理")
+                .font(.headline)
+
+            Spacer()
+
+            filterActions
+        }
+    }
+
+    private var filterActions: some View {
+        HStack(spacing: 8) {
+            SecondaryActionButton(title: "更新", systemImage: "arrow.up.circle", action: onUpdate)
+                .disabled(!canUpdateSelectedDependency || isBusy)
+                .help("将选中的依赖更新到最新版本")
+            SecondaryActionButton(title: "编辑", systemImage: "pencil", action: onEdit)
+                .disabled(selectedDependency == nil || isBusy)
+            SecondaryActionButton(title: "删除", systemImage: "trash", action: onDelete)
+                .disabled(selectedDependency == nil || isBusy)
+            PrimaryActionButton(title: "新增", systemImage: "plus", action: onAdd)
+                .disabled(isBusy)
+        }
+    }
+
+    private var canUpdateSelectedDependency: Bool {
+        guard let selectedDependency else {
+            return false
+        }
+
+        if case .outdated = selectedDependency.status {
+            return true
+        }
+
+        return false
     }
 }
 
@@ -338,10 +507,12 @@ private struct DependencyRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Spacer(minLength: 8)
 
                 StatusBadge(status: dependency.status)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

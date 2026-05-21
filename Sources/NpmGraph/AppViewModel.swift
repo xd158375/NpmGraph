@@ -329,6 +329,38 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func updateProjectDependencyToLatest(_ dependency: PackageDependency) async -> Bool {
+        guard let project else {
+            errorMessage = "请先打开一个项目。"
+            return false
+        }
+
+        isManagingInventory = true
+        errorMessage = nil
+        statusMessage = "正在更新 \(dependency.name) 到最新版本..."
+
+        do {
+            try await inventoryManager.updateToLatest(
+                name: dependency.name,
+                dependencyType: dependency.type,
+                target: .project(
+                    directoryURL: project.directoryURL,
+                    packageManager: project.packageManager
+                )
+            )
+            reloadProjectAfterManifestEdit(selecting: dependency.id)
+            statusMessage = "已更新 \(dependency.name)，正在重新检查依赖状态..."
+            isManagingInventory = false
+            await refreshOutdatedStatus()
+            return true
+        } catch {
+            errorMessage = localizedMessage(for: error)
+            statusMessage = "更新失败。"
+            isManagingInventory = false
+            return false
+        }
+    }
+
     @discardableResult
     func removeDependency(_ dependency: PackageDependency) -> Bool {
         guard let project else {
